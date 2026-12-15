@@ -1,0 +1,112 @@
+# agent
+
+An always-on AI agent runtime written in Rust, built on [Restate](https://restate.dev), a durable-execution engine. What makes it different: the agent decides for itself when to compact its context, a durable Brain is paired with disposable Hands, and every conversation is durable, with a transcript that is never lost.
+
+<!-- Replace OWNER with your GitHub user or org once this repository is pushed. -->
+[![CI](https://github.com/OWNER/agent/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/agent/actions/workflows/ci.yml)
+
+## Status
+
+Early and under active development — **not ready for use**: no agent can be run yet. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Implemented so far: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`) and the configuration loader (`agent-app`). The Step machine that ties them together (`agent-restate`) is not written yet.
+
+No license has been chosen yet. Until one is, you may read this repository, but **no permission to reuse, modify or distribute the code is granted**.
+
+## Core ideas
+
+- **Conversation** — the only durable unit in the runtime: one transcript, one context, one agent. An agent, and each Child it spawns, is a Conversation; the runtime has no other kind of durable object.
+- **Run / Step** — a Conversation runs at most one Run at a time. A Run is a sequence of Steps: the model thinks once, then executes the tool calls it asked for.
+- **Brain / Hand** — the Brain is the durable part that owns state and makes the decisions; a Hand is a disposable execution environment (shell, files, browser) that runs untrusted work and can be destroyed at any time without touching the Brain. The split is architectural only: a Hand never runs its own model loop ([ADR 0001](docs/adr/0001-brain-hand-architecture-split-only.md)).
+- **Compaction and Handoff, initiated by the agent** — the runtime never auto-compacts. The agent calls Compaction as a Brain tool and says what to keep; the runtime turns that into a Checkpoint. A Handoff is a Checkpoint an agent writes when it judges a piece of work is done, for whoever picks it up next ([ADR 0004](docs/adr/0004-compaction-initiated-by-the-agent.md)).
+- **Child / Parent and the Hypervisor** — each thing a Conversation wants to do in parallel is a Child; the Parent receives the Child's report as an Input. A Hypervisor is an agent trusted with the orchestration primitives: spawn, contact, stop, inspect. How to orchestrate is its decision, not the runtime's.
+- **Attention / Answer** — when a conversation cannot proceed on its own, it raises an Attention (an approval or a question), one at a time. The human's reply — approve, reject, or free text — is an Answer.
+- **Verdict and permission rules** — every action gets a Verdict: run automatically, ask a human first, or refuse. The most specific rule wins; Plugins can only tighten rules, never loosen them.
+- **Plugins** — installable bundles of tools, prompt fragments, hooks and compaction strategies. A Conversation references a plugin by name.
+
+## The never-waiting Step machine
+
+A Conversation runs at most one Run at a time, and a Run is just a sequence of Steps.
+Each Step is a single Restate invocation that does three things and returns: compact if the agent asked for it, let the model think once, dispatch the tool calls it requested.
+Nothing in the runtime ever waits: tool results, Child reports, human Answers and timers all come back later as new Inputs, and each Input triggers the next Step.
+Because no invocation outlives a Step, nothing depends on Restate's journal retention or on server timeouts ([ADR 0002](docs/adr/0002-conversation-single-durable-unit-never-waiting-step.md)).
+The trade-off is accepted: a Steer takes effect only after the current batch of tool calls, and every Step pays one server round trip.
+
+## Repository layout
+
+A virtual-manifest Cargo workspace; every crate lives under `crates/`.
+
+| Crate | Role | Status |
+|---|---|---|
+| `agent-core` | Pure logic: the Conversation model, transcript, Checkpoint/Compaction — no I/O | implemented |
+| `agent-hand` | Execution environments (Hands): shell, files; a local adapter and a scripted test double | implemented |
+| `agent-app` | CLI and configuration (`agent.toml`) | configuration loader only; no CLI yet |
+| `agent-restate` | The Conversation object and the never-waiting Step machine on Restate | planned |
+| `agent-model` | The model seam and provider adapters | planned |
+| `agent-tools` | Built-in tools and MCP | planned |
+| `agent-plugin` | Plugin registry and traits | planned |
+
+## Development
+
+Requirements: a recent stable Rust toolchain — the workspace uses edition 2024, so 1.85 or newer.
+
+```sh
+cargo build                 # build the workspace
+cargo test                  # unit tests; tests that need Docker are skipped without it
+cargo test --workspace --features restate-integration   # integration tests (needs Docker)
+cargo clippy --workspace --all-targets -- -D warnings    # lints
+cargo fmt --all -- --check  # formatting check (drop "-- --check" to format)
+```
+
+Integration tests need Docker: `restate-sdk-testcontainers` starts a real Restate server in a container for them. On a machine without Docker they are skipped cleanly — the tests are gated behind the `restate-integration` cargo feature, which plain `cargo test` does not enable. CI runs them on Ubuntu only (GitHub's Windows runners have no Docker); Windows CI builds and runs unit tests only.
+
+## Configuration
+
+`agent-app` reads `agent.toml`. The intended default shape:
+
+```toml
+[restate]
+url = "http://127.0.0.1:8080"
+
+[models.main]
+name = "deepseek/deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[agents.default]
+model = "main"
+root = "."
+max_children = 8
+max_steps = 200
+
+[shell]
+program = "auto"
+
+[permissions]
+default = "ask"
+"shell cargo *" = "auto"
+
+[archive]
+dir = "~/.agent/archive"
+large_output_bytes = 65536
+retention = "forever"
+```
+
+Planned CLI verbs:
+
+| Verb | What it does |
+|---|---|
+| `agent send` | Deliver an input to a conversation |
+| `agent steer` | Send a Steer to a Run in progress (takes effect after the current batch of tool calls) |
+| `agent stop` | Stop the current Run |
+| `agent asks` | List open Attentions |
+| `agent answer` | Answer an Attention |
+| `agent events` | Show a conversation's recent events |
+| `agent chat` | Talk with an agent interactively |
+| `agent start` | Start the runtime |
+
+## More
+
+- [GLOSSARY.md](GLOSSARY.md) — the vocabulary this project uses; the terms above are defined there.
+- Architecture decisions under [docs/adr/](docs/adr/):
+  - [ADR 0001 — between Brain and Hand there is only an architecture split](docs/adr/0001-brain-hand-architecture-split-only.md)
+  - [ADR 0002 — Conversation is the only durable unit; the Step machine never waits](docs/adr/0002-conversation-single-durable-unit-never-waiting-step.md)
+  - [ADR 0003 — the transcript is stored outside Restate and is append-only](docs/adr/0003-transcript-stored-outside-restate.md)
+  - [ADR 0004 — Compaction is initiated by the agent](docs/adr/0004-compaction-initiated-by-the-agent.md)

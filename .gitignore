@@ -1,0 +1,4 @@
+# Build outputs (matches target/ at any depth, so member crates are covered).
+target/
+
+# Cargo.lock is committed on purpose: this is an application workspace.

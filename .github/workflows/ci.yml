@@ -1,0 +1,95 @@
+# CI for the agent workspace.
+#
+# Integration-test switch (contract with the crates):
+#
+# Tests that need a real Restate server (`restate-sdk-testcontainers`, which
+# requires Docker) are gated behind a cargo feature named `restate-integration`
+# in the crate that owns them:
+#
+#     [features]
+#     restate-integration = []
+#
+# with `#![cfg(feature = "restate-integration")]` (or `#[cfg]`) on the tests.
+# The workspace uses resolver = "3", so a bare `--features restate-integration`
+# is applied to every selected member that defines it.
+#
+# - Ubuntu runners have Docker, so integration tests run there and are a
+#   required check.
+# - Windows runners have no usable Docker: the Windows job does not pass the
+#   feature, so the Docker-dependent tests are not even compiled and only unit
+#   tests run. Locally (a dev machine without Docker) plain `cargo test` skips
+#   them the same way; nothing special is needed here.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-linux:
+    name: tests with Restate (integration)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Fail loudly before the test run if the Docker daemon is unreachable;
+      # otherwise testcontainers would fail with confusing per-test errors.
+      - run: docker info
+      - run: cargo test --workspace --features restate-integration
+
+  test-windows:
+    name: build and unit tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # No `--features restate-integration` here (see the comment at the top):
+      # without the feature the Docker-dependent integration tests are not
+      # even compiled, so this job builds the workspace and runs unit tests only.
+      - run: cargo test --workspace
+
+  ci-ok:
+    name: CI ok
+    needs: [lint, test-linux, test-windows]
+    runs-on: ubuntu-latest
+    # `if: always()` makes this job run even when a required job failed, and
+    # the script turns that into an explicit failure here. Branch protection
+    # then only needs to gate on this single check.
+    if: always()
+    steps:
+      - name: Fail unless every required job succeeded
+        env:
+          LINT: ${{ needs.lint.result }}
+          TEST_LINUX: ${{ needs.test-linux.result }}
+          TEST_WINDOWS: ${{ needs.test-windows.result }}
+        run: |
+          for r in "$LINT" "$TEST_LINUX" "$TEST_WINDOWS"; do
+            if [ "$r" != "success" ]; then
+              echo "required job finished as '$r'"
+              exit 1
+            fi
+          done
+          echo "all required jobs passed"
