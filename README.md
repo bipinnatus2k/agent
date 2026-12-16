@@ -7,7 +7,7 @@ An always-on AI agent runtime written in Rust, built on [Restate](https://restat
 
 ## Status
 
-Early and under active development — **not ready for use**: no agent can be run yet. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Implemented so far: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`) and the configuration loader (`agent-app`). The Step machine that ties them together (`agent-restate`) is not written yet.
+Early and under active development — **not ready for use**: no agent can be run yet. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Implemented so far: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`), the model seam and its `genai` adapter (`agent-model`), the plugin seam (`agent-plugin`), the built-in tools including image reading (`agent-tools`), and the configuration loader (`agent-app`). The Step machine that ties them together (`agent-restate`) is not written yet.
 
 No license has been chosen yet. Until one is, you may read this repository, but **no permission to reuse, modify or distribute the code is granted**.
 
@@ -38,11 +38,11 @@ A virtual-manifest Cargo workspace; every crate lives under `crates/`.
 |---|---|---|
 | `agent-core` | Pure logic: the Conversation model, transcript, Checkpoint/Compaction — no I/O | implemented |
 | `agent-hand` | Execution environments (Hands): shell, files; a local adapter and a scripted test double | implemented |
+| `agent-model` | The model seam and provider adapters (`genai`) | implemented; the live network path is untested |
+| `agent-plugin` | Plugin registry and traits | implemented |
+| `agent-tools` | Built-in tools: `shell`, `read`, `write`, `edit`, and the Brain tools | implemented; Brain effects are performed by the runtime, not yet written |
 | `agent-app` | CLI and configuration (`agent.toml`) | configuration loader only; no CLI yet |
 | `agent-restate` | The Conversation object and the never-waiting Step machine on Restate | planned |
-| `agent-model` | The model seam and provider adapters | planned |
-| `agent-tools` | Built-in tools and MCP | planned |
-| `agent-plugin` | Plugin registry and traits | planned |
 
 ## Development
 

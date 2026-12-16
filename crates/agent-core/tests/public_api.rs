@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use agent_core::{
     AnswerValue, AttentionId, AttentionKind, CARRY_FORWARD_INSTRUCTION, CompactionError,
     Conversation, ConversationId, DEFAULT_LARGE_OUTPUT_THRESHOLD, DEFAULT_OUTPUT_PREVIEW_BYTES,
-    Entry, EntryId, EntryKind, EntryMeta, IdGenerator, Input, InputRouting, KeepSpec, OutputRef,
-    PermissionRule, RuleSet, Run, RunId, RunStatus, StepStatus, ToolCall, ToolCallId, ToolOutput,
-    ToolOutputPolicy, Transcript, TranscriptError, Verdict, build_model_context,
-    can_compact_branch, decide_step_status, estimate_context_tokens, plan_compaction, route_input,
-    tighten_verdict,
+    Entry, EntryId, EntryKind, EntryMeta, IMAGE_CONTEXT_TOKEN_ALLOWANCE, IdGenerator, ImageRef,
+    Input, InputRouting, KeepSpec, OutputRef, PermissionRule, RuleSet, Run, RunId, RunStatus,
+    StepStatus, ToolCall, ToolCallId, ToolOutput, ToolOutputPolicy, Transcript, TranscriptError,
+    Verdict, build_model_context, can_compact_branch, decide_step_status, estimate_context_tokens,
+    plan_compaction, route_input, tighten_verdict,
 };
 
 fn ident<T>(value: &str, make: impl FnOnce(String) -> Result<T, agent_core::IdError>) -> T {
@@ -54,6 +54,37 @@ fn append(
             kind,
         ))
         .expect("valid append");
+}
+
+fn image(reference: &str, mime_type: &str, original_bytes: usize) -> ImageRef {
+    ImageRef::new(ident(reference, OutputRef::new), mime_type, original_bytes)
+        .expect("image fixture is valid")
+}
+
+fn append_read_result(
+    transcript: &mut Transcript,
+    run: &RunId,
+    id: &str,
+    parent: Option<&str>,
+    call: &str,
+    text: &str,
+    images: Vec<ImageRef>,
+) {
+    let sequence = transcript.entries().len() as u64;
+    transcript
+        .append(Entry::new_with_images(
+            EntryMeta::new(entry_id(id), parent.map(entry_id), run.clone(), sequence),
+            EntryKind::tool_result(
+                call_id(call),
+                "read",
+                ToolOutput::Inline {
+                    text: text.to_owned(),
+                },
+                false,
+            ),
+            images,
+        ))
+        .expect("valid tool-result append");
 }
 
 #[test]
@@ -804,6 +835,377 @@ fn appending_twenty_thousand_entries_is_not_quadratic() {
     );
     assert_eq!(transcript.entries().len(), count);
     assert!(elapsed < Duration::from_secs(20), "append took {elapsed:?}");
+}
+
+#[test]
+fn tool_result_images_round_trip_through_append_and_model_context() {
+    let (mut transcript, run) = transcript();
+    let one = image("archive:one", "image/png", 128);
+    let two_first = image("archive:two-a", "image/jpeg", 256);
+    let two_second = image("archive:two-b", "image/webp", 512);
+    append_read_result(
+        &mut transcript,
+        &run,
+        "one",
+        None,
+        "call-1",
+        "one image",
+        vec![one.clone()],
+    );
+    transcript
+        .append(Entry::tool_result_with_images(
+            EntryMeta::new(entry_id("two"), Some(entry_id("one")), run.clone(), 1),
+            call_id("call-2"),
+            "read",
+            ToolOutput::Inline {
+                text: "two images".to_owned(),
+            },
+            vec![two_first.clone(), two_second.clone()],
+            false,
+        ))
+        .expect("append a tool result with two images");
+
+    let context = build_model_context(&transcript, &entry_id("two")).expect("context");
+    assert_eq!(context.entries().len(), 2);
+    assert_eq!(
+        context.entries()[0].tool_images().to_vec(),
+        vec![one.clone()]
+    );
+    assert_eq!(
+        context.entries()[1].tool_images().to_vec(),
+        vec![two_first.clone(), two_second.clone()]
+    );
+
+    let json = serde_json::to_string(&transcript).expect("serialize transcript");
+    let restored: Transcript = serde_json::from_str(&json).expect("deserialize transcript");
+    restored.validate().expect("stored images are valid");
+    let restored_context = build_model_context(&restored, &entry_id("two")).expect("context");
+    assert_eq!(
+        restored_context.entries()[0].tool_images().to_vec(),
+        vec![one]
+    );
+    assert_eq!(
+        restored_context.entries()[1].tool_images().to_vec(),
+        vec![two_first, two_second]
+    );
+}
+
+#[test]
+fn tool_result_with_text_and_an_image_keeps_both() {
+    let (mut transcript, run) = transcript();
+    let chart = image("archive:chart", "image/png", 2048);
+    append_read_result(
+        &mut transcript,
+        &run,
+        "result",
+        None,
+        "call",
+        "chart: sales.png",
+        vec![chart.clone()],
+    );
+    let context = build_model_context(&transcript, &entry_id("result")).expect("context");
+    let EntryKind::ToolResult { output, .. } = context.entries()[0].kind() else {
+        panic!("tool result expected")
+    };
+    assert_eq!(output.visible_text(), "chart: sales.png");
+    assert_eq!(context.entries()[0].tool_images().to_vec(), vec![chart]);
+}
+
+#[test]
+fn oversized_output_conversion_keeps_images() {
+    let (mut transcript, run) = transcript();
+    let chart = image("archive:chart", "image/png", 32);
+    let payloads = transcript
+        .append_with_policy(
+            Entry::tool_result_with_images(
+                EntryMeta::new(entry_id("tool"), None, run, 0),
+                call_id("call"),
+                "read",
+                ToolOutput::Inline {
+                    text: "x".repeat(DEFAULT_LARGE_OUTPUT_THRESHOLD + 1),
+                },
+                vec![chart.clone()],
+                false,
+            ),
+            ToolOutputPolicy::default(),
+        )
+        .expect("append converts oversized text and keeps the image");
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0].0.as_str(), "entry:tool");
+    assert_eq!(
+        transcript.entries()[0].tool_images().to_vec(),
+        vec![chart.clone()]
+    );
+    let context = build_model_context(&transcript, &entry_id("tool")).expect("context");
+    let EntryKind::ToolResult { output, .. } = context.entries()[0].kind() else {
+        panic!("tool result expected")
+    };
+    assert!(output.is_external());
+    assert_eq!(context.entries()[0].tool_images().to_vec(), vec![chart]);
+}
+
+#[test]
+fn image_ref_constructor_rejects_malformed_mime_types() {
+    for mime_type in ["", "png", "image/", "/png", "image/png/extra", "image png"] {
+        assert!(
+            ImageRef::new(ident("archive:blob", OutputRef::new), mime_type, 1).is_err(),
+            "mime type {mime_type:?} must be rejected"
+        );
+    }
+    assert!(
+        ImageRef::new(ident("archive:blob", OutputRef::new), "image/png", 0).is_ok(),
+        "a well-formed mime type is accepted"
+    );
+}
+
+#[test]
+fn append_rejects_invalid_images_instead_of_dropping_them() {
+    let (mut transcript, run) = transcript();
+    let invalid: ImageRef = serde_json::from_str(
+        r#"{"reference":"archive:broken","mime_type":"png","original_bytes":16}"#,
+    )
+    .expect("deserialization of stored JSON does not validate; append does");
+    let result = transcript.append(Entry::new_with_images(
+        EntryMeta::new(entry_id("invalid-image"), None, run.clone(), 0),
+        EntryKind::tool_result(
+            call_id("call"),
+            "read",
+            ToolOutput::Inline {
+                text: "chart".to_owned(),
+            },
+            false,
+        ),
+        vec![invalid],
+    ));
+    assert!(matches!(result, Err(TranscriptError::InvalidImage { .. })));
+    assert!(transcript.entries().is_empty());
+
+    let result = transcript.append(Entry::new_with_images(
+        EntryMeta::new(entry_id("images-on-text"), None, run, 0),
+        EntryKind::UserMessage {
+            text: "hello".to_owned(),
+        },
+        vec![image("archive:ok", "image/png", 4)],
+    ));
+    assert!(matches!(
+        result,
+        Err(TranscriptError::ImagesOnNonToolResult { .. })
+    ));
+    assert!(transcript.entries().is_empty());
+}
+
+#[test]
+fn legacy_tool_result_json_without_images_loads_with_no_images() {
+    let legacy = r#"{
+        "runs": [{"id": "run", "status": "active"}],
+        "entries": [{
+            "meta": {"id": "tool", "run_id": "run", "sequence": 0},
+            "kind": {
+                "kind": "tool_result",
+                "content": {
+                    "call_id": "call",
+                    "tool_name": "read",
+                    "output": {"storage": "inline", "text": "ok"},
+                    "failed": false
+                }
+            }
+        }]
+    }"#;
+    let transcript: Transcript = serde_json::from_str(legacy).expect("old transcript loads");
+    transcript.validate().expect("old transcript is valid");
+    assert!(transcript.entries()[0].tool_images().is_empty());
+    let context = build_model_context(&transcript, &entry_id("tool")).expect("context");
+    assert!(context.entries()[0].tool_images().is_empty());
+}
+
+#[test]
+fn entry_without_images_serializes_without_the_images_key() {
+    let run = run_id("run");
+    let without_images = Entry::new(
+        EntryMeta::new(entry_id("plain"), None, run.clone(), 0),
+        EntryKind::tool_result(
+            call_id("call"),
+            "read",
+            ToolOutput::Inline {
+                text: "ok".to_owned(),
+            },
+            false,
+        ),
+    );
+    let value = serde_json::to_value(&without_images).expect("serialize Entry");
+    assert!(
+        value.get("images").is_none(),
+        "an Entry with no images must not write an images key"
+    );
+
+    let chart = image("archive:chart", "image/png", 64);
+    let with_images = Entry::tool_result_with_images(
+        EntryMeta::new(entry_id("with"), None, run, 1),
+        call_id("call"),
+        "read",
+        ToolOutput::Inline {
+            text: "ok".to_owned(),
+        },
+        vec![chart.clone()],
+        false,
+    );
+    let value = serde_json::to_value(&with_images).expect("serialize Entry");
+    assert_eq!(
+        value
+            .get("images")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let restored: Entry = serde_json::from_value(value).expect("deserialize Entry");
+    assert_eq!(restored.tool_images().to_vec(), vec![chart]);
+}
+
+#[test]
+fn estimate_counts_a_fixed_token_allowance_per_image() {
+    let (mut plain_transcript, run) = transcript();
+    append_read_result(
+        &mut plain_transcript,
+        &run,
+        "result",
+        None,
+        "call",
+        "ok",
+        vec![],
+    );
+    let plain = estimate_context_tokens(
+        &build_model_context(&plain_transcript, &entry_id("result")).expect("context"),
+    );
+
+    let (mut small_transcript, run) = transcript();
+    append_read_result(
+        &mut small_transcript,
+        &run,
+        "result",
+        None,
+        "call",
+        "ok",
+        vec![image("archive:small", "image/png", 8)],
+    );
+    let small = estimate_context_tokens(
+        &build_model_context(&small_transcript, &entry_id("result")).expect("context"),
+    );
+
+    let (mut large_transcript, run) = transcript();
+    append_read_result(
+        &mut large_transcript,
+        &run,
+        "result",
+        None,
+        "call",
+        "ok",
+        vec![image("archive:large", "image/png", 8 * 1024 * 1024)],
+    );
+    let large = estimate_context_tokens(
+        &build_model_context(&large_transcript, &entry_id("result")).expect("context"),
+    );
+
+    let (mut two_transcript, run) = transcript();
+    append_read_result(
+        &mut two_transcript,
+        &run,
+        "result",
+        None,
+        "call",
+        "ok",
+        vec![
+            image("archive:a", "image/png", 8),
+            image("archive:b", "image/png", 8),
+        ],
+    );
+    let two = estimate_context_tokens(
+        &build_model_context(&two_transcript, &entry_id("result")).expect("context"),
+    );
+
+    assert_eq!(
+        small,
+        plain + IMAGE_CONTEXT_TOKEN_ALLOWANCE,
+        "one image adds the documented allowance"
+    );
+    assert_eq!(
+        large, small,
+        "the allowance does not depend on the image's size"
+    );
+    assert_eq!(two, plain + 2 * IMAGE_CONTEXT_TOKEN_ALLOWANCE);
+}
+
+#[test]
+fn compaction_source_text_mentions_returned_images() {
+    let (mut transcript, run) = transcript();
+    append(
+        &mut transcript,
+        &run,
+        "user",
+        None,
+        EntryKind::UserMessage {
+            text: "look at the chart".to_owned(),
+        },
+    );
+    append(
+        &mut transcript,
+        &run,
+        "assistant",
+        Some("user"),
+        EntryKind::AssistantMessage {
+            text: String::new(),
+            reasoning: None,
+            tool_calls: vec![ToolCall::new(
+                call_id("call"),
+                "read",
+                r#"{"path":"chart.png"}"#,
+            )],
+        },
+    );
+    append_read_result(
+        &mut transcript,
+        &run,
+        "result",
+        Some("assistant"),
+        "call",
+        "chart.png",
+        vec![image("archive:chart", "image/png", 2048)],
+    );
+    append(
+        &mut transcript,
+        &run,
+        "tail",
+        Some("result"),
+        EntryKind::UserMessage {
+            text: "thanks".to_owned(),
+        },
+    );
+    let plan = plan_compaction(
+        &transcript,
+        &entry_id("tail"),
+        &KeepSpec::new([entry_id("tail")], "keep the tail"),
+    )
+    .expect("plan");
+    assert_eq!(
+        plan.summarized_entries(),
+        &[entry_id("user"), entry_id("assistant"), entry_id("result")]
+    );
+    let source = plan.request().source_text();
+    assert!(
+        source.contains("Tool result from read: chart.png"),
+        "tool-result text stays visible to the summarizer: {source}"
+    );
+    assert!(
+        source.contains("Image returned"),
+        "the summarizer is told an image was returned: {source}"
+    );
+    assert!(
+        source.contains("image/png"),
+        "the summarizer is told the image's mime type: {source}"
+    );
+    assert!(
+        source.contains("image content is not included"),
+        "the summarizer is not led to believe it saw the image: {source}"
+    );
 }
 
 #[test]

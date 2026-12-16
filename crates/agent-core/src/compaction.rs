@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::ids::EntryId;
 use crate::transcript::{
-    EntryKind, ModelContext, ToolOutputPolicy, Transcript, TranscriptError,
+    ContextEntry, EntryKind, ModelContext, ToolOutputPolicy, Transcript, TranscriptError,
     build_model_context_with_policy,
 };
 
@@ -262,7 +262,7 @@ fn plan_for_context(
                 format!(
                     "{}: {}",
                     entries[*index].id(),
-                    render_kind(entries[*index].kind())
+                    render_entry(&entries[*index])
                 )
             })
             .collect::<Vec<_>>()
@@ -288,10 +288,7 @@ fn plan_for_context(
     })
 }
 
-fn expand_retained_tool_batches(
-    entries: &[crate::transcript::ContextEntry],
-    retained: &mut HashSet<EntryId>,
-) {
+fn expand_retained_tool_batches(entries: &[ContextEntry], retained: &mut HashSet<EntryId>) {
     let mut results_by_call = HashMap::<crate::ids::ToolCallId, Vec<EntryId>>::new();
     for entry in entries {
         if let EntryKind::ToolResult { call_id, .. } = entry.kind() {
@@ -318,6 +315,23 @@ fn expand_retained_tool_batches(
         }
     }
     retained.extend(additions);
+}
+
+/// Renders one context Entry for the summarizer.
+///
+/// An image is described, never shown: the summarizer receives its mime type and size, and a
+/// note that the content itself is unavailable, so it cannot pretend to have seen the picture.
+/// The image bytes stay in the archive and are never read here.
+fn render_entry(entry: &ContextEntry) -> String {
+    let mut rendered = render_kind(entry.kind());
+    for image in entry.tool_images() {
+        rendered.push_str(&format!(
+            "\n[Image returned: {} ({} bytes); image content is not included in this summary]",
+            image.mime_type(),
+            image.original_bytes()
+        ));
+    }
+    rendered
 }
 
 fn render_kind(kind: &EntryKind) -> String {

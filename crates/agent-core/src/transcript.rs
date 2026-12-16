@@ -7,11 +7,18 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::ids::{AttentionId, EntryId, IdError, OutputRef, RunId, ToolCallId};
+use crate::image::{ImageRef, ImageRefError};
 
 /// Default tool output size before it is stored externally.
 pub const DEFAULT_LARGE_OUTPUT_THRESHOLD: usize = 64 * 1024;
 /// Number of bytes retained in a large tool output preview.
 pub const DEFAULT_OUTPUT_PREVIEW_BYTES: usize = 1024;
+/// Tokens counted for one image by [`estimate_context_tokens`].
+///
+/// Context estimation never reads an image's bytes and cannot know how a provider would
+/// tokenize an image, so each image counts as this fixed allowance. It is a rough, conservative
+/// placeholder rather than a provider measurement; the image's size does not change it.
+pub const IMAGE_CONTEXT_TOKEN_ALLOWANCE: usize = 1000;
 
 /// Configures when tool output is stored externally and how much preview is retained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -100,6 +107,21 @@ pub enum TranscriptError {
         entry: EntryId,
         actual: usize,
         limit: usize,
+    },
+    /// A tool result carries an image reference that is not valid.
+    #[error("tool result Entry `{entry}` carries an invalid image: {source}")]
+    InvalidImage {
+        /// The Entry that carries the invalid image.
+        entry: EntryId,
+        /// The reason the image reference is invalid.
+        #[source]
+        source: ImageRefError,
+    },
+    /// An Entry carries images but is not a tool result.
+    #[error("Entry `{entry}` carries images but is not a tool result")]
+    ImagesOnNonToolResult {
+        /// The Entry that carries the images.
+        entry: EntryId,
     },
     /// Entry sequence numbers must increase by one.
     #[error("Entry sequence must be {expected}, got {actual}")]
@@ -241,6 +263,10 @@ pub enum EntryKind {
         tool_calls: Vec<ToolCall>,
     },
     /// A result returned by a Hand tool.
+    ///
+    /// The result's text lives in `output`. Images returned alongside that text are an optional
+    /// list on the Entry itself (see [`Entry::tool_images`]), so this variant keeps its exact
+    /// fields while text and images still belong to one result.
     ToolResult {
         call_id: ToolCallId,
         tool_name: String,
@@ -295,6 +321,28 @@ pub enum EntryKind {
     /// An Entry kind not yet understood by this version, preserved for forward compatibility.
     #[serde(other)]
     Unknown,
+}
+
+impl EntryKind {
+    /// Creates a tool-result kind without images.
+    ///
+    /// A result that also carries images is built with [`Entry::new_with_images`] or
+    /// [`Entry::tool_result_with_images`]. Images are a sibling list on the Entry rather than a
+    /// field of this variant so that the four fields above keep their exact shape for every
+    /// caller that constructs or destructures them.
+    pub fn tool_result(
+        call_id: ToolCallId,
+        tool_name: impl Into<String>,
+        output: ToolOutput,
+        failed: bool,
+    ) -> Self {
+        Self::ToolResult {
+            call_id,
+            tool_name: tool_name.into(),
+            output,
+            failed,
+        }
+    }
 }
 
 /// A model-requested Hand tool invocation.
@@ -396,17 +444,62 @@ pub enum AnswerValue {
 }
 
 /// One immutable Transcript record.
+///
+/// An Entry whose kind is a [`EntryKind::ToolResult`] may additionally carry images. They are
+/// stored next to the kind, not inside it, so the `ToolResult` variant keeps the exact fields
+/// other crates construct and destructure, and so one result can hold text and images together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Entry {
     meta: EntryMeta,
     kind: EntryKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ImageRef>,
 }
 
 impl Entry {
-    /// Constructs an Entry; insertion into a Transcript validates tree metadata.
+    /// Constructs an Entry without images; insertion into a Transcript validates tree metadata.
     pub fn new(meta: EntryMeta, kind: EntryKind) -> Self {
-        Self { meta, kind }
+        Self {
+            meta,
+            kind,
+            images: Vec::new(),
+        }
     }
+
+    /// Constructs an Entry that carries images next to its kind.
+    ///
+    /// Images are a separate optional list rather than a new [`ToolOutput`] variant for two
+    /// reasons: a tool result can return text *and* images together (a `read` of an image can
+    /// show the image and say what it is), and every existing match on [`ToolOutput`] keeps
+    /// compiling and keeps its meaning because `ToolOutput` stays about text. The list is
+    /// stored on the Entry rather than inside [`EntryKind::ToolResult`] because other crates
+    /// construct and destructure that variant with its exact fields.
+    ///
+    /// [`Transcript::append`] accepts images only on a tool result and rejects one whose mime
+    /// type is malformed; it never drops them silently.
+    pub fn new_with_images(meta: EntryMeta, kind: EntryKind, images: Vec<ImageRef>) -> Self {
+        Self { meta, kind, images }
+    }
+
+    /// Constructs a tool-result Entry that carries images.
+    ///
+    /// This is the image-carrying counterpart of [`EntryKind::tool_result`]. The images are
+    /// stored on the Entry; [`Transcript::append`] validates them.
+    pub fn tool_result_with_images(
+        meta: EntryMeta,
+        call_id: ToolCallId,
+        tool_name: impl Into<String>,
+        output: ToolOutput,
+        images: Vec<ImageRef>,
+        failed: bool,
+    ) -> Self {
+        Self::new_with_images(
+            meta,
+            EntryKind::tool_result(call_id, tool_name, output, failed),
+            images,
+        )
+    }
+
     /// Returns immutable Entry metadata.
     pub fn meta(&self) -> &EntryMeta {
         &self.meta
@@ -414,6 +507,17 @@ impl Entry {
     /// Returns the Entry content.
     pub fn kind(&self) -> &EntryKind {
         &self.kind
+    }
+
+    /// Returns the images this tool result returned, in the order the tool produced them.
+    ///
+    /// Returns an empty slice for an Entry that is not a tool result; [`Transcript::append`]
+    /// rejects images on any other kind, so a valid Transcript never has any.
+    pub fn tool_images(&self) -> &[ImageRef] {
+        match self.kind {
+            EntryKind::ToolResult { .. } => &self.images,
+            _ => &[],
+        }
     }
 }
 
@@ -560,6 +664,7 @@ impl Transcript {
                     actual: entry.meta.sequence,
                 });
             }
+            validate_entry_images(entry)?;
             if !ids.insert(entry.meta.id.clone()) {
                 return Err(TranscriptError::DuplicateEntry(entry.meta.id.clone()));
             }
@@ -641,6 +746,7 @@ impl Transcript {
                 run: entry.meta.run_id,
             });
         }
+        validate_entry_images(&entry)?;
         if let EntryKind::ToolResult {
             output: ToolOutput::External { original_bytes, .. },
             ..
@@ -871,6 +977,8 @@ pub struct ContextEntry {
     id: EntryId,
     run_id: RunId,
     kind: EntryKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ImageRef>,
 }
 impl ContextEntry {
     /// Returns the source Entry identifier.
@@ -884,6 +992,16 @@ impl ContextEntry {
     /// Returns the content shown to the model.
     pub fn kind(&self) -> &EntryKind {
         &self.kind
+    }
+    /// Returns the image references the model is told about, in tool-result order.
+    ///
+    /// The image bytes stay in the archive. Returns an empty slice for an Entry that is not a
+    /// tool result.
+    pub fn tool_images(&self) -> &[ImageRef] {
+        match self.kind {
+            EntryKind::ToolResult { .. } => &self.images,
+            _ => &[],
+        }
     }
 }
 
@@ -1020,6 +1138,7 @@ pub fn build_model_context_with_policy(
             id: entry.meta.id.clone(),
             run_id: entry.meta.run_id.clone(),
             kind,
+            images: entry.images.clone(),
         });
     }
     Ok(ModelContext {
@@ -1030,6 +1149,10 @@ pub fn build_model_context_with_policy(
 }
 
 /// Estimates context tokens using an intentionally conservative chars/4 heuristic.
+///
+/// Every image counts as [`IMAGE_CONTEXT_TOKEN_ALLOWANCE`] tokens on top of that heuristic. The
+/// image's bytes are never read or estimated: the allowance is a rough placeholder for what a
+/// provider might charge for an image, not a provider-specific measurement.
 pub fn estimate_context_tokens(context: &ModelContext) -> usize {
     let chars = context
         .entries
@@ -1047,7 +1170,14 @@ pub fn estimate_context_tokens(context: &ModelContext) -> usize {
                 .as_ref()
                 .map_or(0, |text| text.chars().count()),
         );
-    chars.saturating_add(3) / 4
+    let base_tokens = chars.saturating_add(3) / 4;
+    let image_tokens = context
+        .entries
+        .iter()
+        .map(|entry| entry.tool_images().len())
+        .sum::<usize>()
+        .saturating_mul(IMAGE_CONTEXT_TOKEN_ALLOWANCE);
+    base_tokens.saturating_add(image_tokens)
 }
 
 fn serialized_visible_size(kind: &EntryKind) -> usize {
@@ -1137,6 +1267,32 @@ pub fn branch_sequence_map(
         .into_iter()
         .map(|entry| (entry.meta.id.clone(), entry.meta.sequence))
         .collect())
+}
+
+/// Checks that an Entry's images are allowed where they are and are individually valid.
+///
+/// Images belong to a tool result only; anything else would be an Entry that carries data the
+/// model cannot interpret, so it is rejected rather than silently ignored. The archive
+/// reference itself is an [`OutputRef`], whose type already guarantees a non-empty value, so
+/// only the mime type can be malformed.
+fn validate_entry_images(entry: &Entry) -> Result<(), TranscriptError> {
+    if entry.images.is_empty() {
+        return Ok(());
+    }
+    if !matches!(entry.kind, EntryKind::ToolResult { .. }) {
+        return Err(TranscriptError::ImagesOnNonToolResult {
+            entry: entry.meta.id.clone(),
+        });
+    }
+    for image in &entry.images {
+        image
+            .validate()
+            .map_err(|source| TranscriptError::InvalidImage {
+                entry: entry.meta.id.clone(),
+                source,
+            })?;
+    }
+    Ok(())
 }
 
 fn output_preview(text: &str, reference: &OutputRef, budget: usize) -> String {
