@@ -1,0 +1,32 @@
+[package]
+name = "agent-restate"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-archive = { path = "../agent-archive" }
+agent-core = { path = "../agent-core" }
+agent-hand = { path = "../agent-hand" }
+agent-model = { path = "../agent-model" }
+agent-plugin = { path = "../agent-plugin" }
+agent-tools = { path = "../agent-tools" }
+# The Hand trait takes a `tokio_util::sync::CancellationToken`, and agent-hand does not re-export
+# that type, so this crate needs tokio-util directly to construct one.
+tokio-util = "0.7"
+async-trait = "0.1"
+restate-sdk = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+restate-sdk-testcontainers = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[features]
+restate-integration = []
+
+[lints]
+workspace = true
