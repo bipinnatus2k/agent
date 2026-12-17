@@ -465,6 +465,52 @@ async fn windows_absolute_paths_inside_the_root_are_allowed_regardless_of_case()
     assert_eq!(by_absolute.text, "content");
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_absolute_paths_through_a_junction_are_allowed() {
+    let root = TempRoot::new("inside-junction");
+    root.write("real/file.txt", "content");
+    let alias = TempRoot::new("junction-alias");
+    let link = alias.path().join("link");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(root.path().join("real"))
+        .status()
+        .expect("run mklink");
+    assert!(status.success(), "could not create a directory junction");
+
+    let hand = root.hand();
+    let by_junction = hand
+        .read_file(ReadFileRequest {
+            path: link.join("file.txt"),
+            lines: None,
+        })
+        .await
+        .expect("absolute path inside the root through a junction");
+    assert_eq!(by_junction.text, "content");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn absolute_paths_through_a_symlink_into_the_root_are_allowed() {
+    let root = TempRoot::new("inside-symlink");
+    root.write("real/file.txt", "content");
+    let alias = TempRoot::new("symlink-alias");
+    let link = alias.path().join("link");
+    std::os::unix::fs::symlink(root.path().join("real"), &link).expect("create symlink");
+
+    let hand = root.hand();
+    let by_link = hand
+        .read_file(ReadFileRequest {
+            path: link.join("file.txt"),
+            lines: None,
+        })
+        .await
+        .expect("absolute path inside the root through a symlink");
+    assert_eq!(by_link.text, "content");
+}
+
 #[tokio::test]
 async fn absolute_paths_inside_the_root_are_allowed() {
     let root = TempRoot::new("inside-absolute");

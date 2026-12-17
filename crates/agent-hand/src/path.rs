@@ -79,10 +79,17 @@ impl ConfinedRoot {
         if self.contains(&resolved) {
             Ok(resolved)
         } else {
-            Err(HandError::PathEscapesRoot {
-                root: self.root.clone(),
-                requested: requested.to_path_buf(),
-            })
+            // The requested path may spell the root differently while still naming a location
+            // inside it: a Windows 8.3 short name such as `RUNNER~1` for `runneradmin`, or a
+            // symlink or junction. The lexical check cannot see through those, so ask the
+            // filesystem where the longest existing ancestor really is and check again.
+            match canonicalize_through_existing(&resolved) {
+                Some(canonical) if self.contains(&canonical) => Ok(canonical),
+                _ => Err(HandError::PathEscapesRoot {
+                    root: self.root.clone(),
+                    requested: requested.to_path_buf(),
+                }),
+            }
         }
     }
 
@@ -161,6 +168,28 @@ fn normalize(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(normalized)
+}
+
+/// Canonicalizes the longest existing ancestor of `path` and re-attaches the part that does not
+/// exist yet, so a write to a not-yet-created file can be checked too.
+///
+/// Returns `None` when no ancestor exists (for example a path on a drive that is not mounted).
+fn canonicalize_through_existing(path: &Path) -> Option<PathBuf> {
+    let mut tail = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(canonical) = dunce::canonicalize(&current) {
+            let mut resolved = dunce::simplified(&canonical).to_path_buf();
+            for part in tail.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        tail.push(current.file_name()?.to_os_string());
+        if !current.pop() {
+            return None;
+        }
+    }
 }
 
 /// `Path::starts_with` that compares case-insensitively on Windows.
