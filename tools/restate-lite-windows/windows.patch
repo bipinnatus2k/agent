@@ -1,0 +1,971 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 0da19de..421645e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -236,8 +236,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
+ rlimit = { version = "0.11.0" }
+ rocksdb = { version = "0.55.0", package = "rust-rocksdb", features = [
+     "multi-threaded-cf",
+-    "jemalloc",
+-], git = "https://github.com/restatedev/rust-rocksdb", rev = "30e863576e064900c5d9bb043db5b8bb5dc0011c" }
++], path = "../gitdeps/rust-rocksdb-30e863576e064900c5d9bb043db5b8bb5dc0011c" }
+ rstest = "0.27.0"
+ rustls = { version = "0.23.35", default-features = false, features = ["ring", "prefer-post-quantum"] }
+ rustyline = { version = "18.0.1" }
+@@ -312,46 +311,13 @@ path = "workspace-hack"
+ # Cross compilation fixes: Use autotools to detect cross compilation tool chain.
+ # The fixes are based on rust-sasl v0.1.22.
+ # Todo: Upstream changes and get rid of patch
+-sasl2-sys = { git = "https://github.com/restatedev/rust-sasl", rev = "d3e87c54e87327ddbd226881d7546ab7696bf683" }
++sasl2-sys = { path = "../gitdeps/rust-sasl-d3e87c54e87327ddbd226881d7546ab7696bf683/sasl2-sys" }
+ 
+ # DataFusion is pinned to a branch-56 commit for apache/datafusion#28132. In 56.0.0, FilterExec
+ # statistics deduplicate IN-list values in quadratic time, so V2 planning of a query with a
+ # few thousand literals blocks a tokio worker for seconds and the node's peers mark it dead.
+ #
+ # Remove this patch once a 56.x release on crates.io includes the fix.
+-datafusion = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-catalog = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-catalog-listing = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-common-runtime = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-datasource = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-datasource-arrow = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-datasource-csv = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-datasource-json = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-doc = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-execution = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-expr = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-expr-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-aggregate = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-aggregate-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-nested = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-table = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-window = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-functions-window-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-macros = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-optimizer = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-physical-expr = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-physical-expr-adapter = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-physical-expr-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-physical-optimizer = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-physical-plan = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-proto = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-proto-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-proto-models = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-pruning = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-session = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+-datafusion-sql = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383" }
+ 
+ [profile.release]
+ opt-level = 3
+diff --git a/crates/admin/Cargo.toml b/crates/admin/Cargo.toml
+index f34058b..fd09dfb 100644
+--- a/crates/admin/Cargo.toml
++++ b/crates/admin/Cargo.toml
+@@ -8,11 +8,9 @@ license.workspace = true
+ publish = false
+ 
+ [features]
+-default = ["serve-web-ui"]
++default = []
+ options_schema = ["restate-service-client/options_schema", "restate-types/schemars"]
+-serve-web-ui = ["restate-web-ui", "mime_guess"]
+ metadata-api = []
+-restate-web-ui = ["dep:restate-web-ui"]
+ all-metadata-providers = [
+     "restate-metadata-providers/replicated",
+     "restate-metadata-providers/etcd",
+@@ -40,7 +38,6 @@ restate-util-time = { workspace = true }
+ restate-types = { workspace = true }
+ restate-util-string = { workspace = true }
+ restate-wal-protocol = { workspace = true }
+-restate-web-ui = { git = "https://github.com/restatedev/restate-web-ui-crate", optional = true, version = "1.1.18", tag = "v1.1.18" }
+ 
+ ahash = { workspace = true }
+ anyhow = { workspace = true }
+diff --git a/crates/core/src/network/grpc/connector.rs b/crates/core/src/network/grpc/connector.rs
+index b45d426..3e72b52 100644
+--- a/crates/core/src/network/grpc/connector.rs
++++ b/crates/core/src/network/grpc/connector.rs
+@@ -12,6 +12,7 @@ use futures::Stream;
+ use http::Uri;
+ use hyper_util::rt::TokioIo;
+ use tokio::io;
++#[cfg(unix)]
+ use tokio::net::UnixStream;
+ use tokio_stream::StreamExt;
+ use tonic::codec::CompressionEncoding;
+@@ -97,10 +98,17 @@ fn create_channel<P: ListenerPort + GrpcPort>(
+         .map_err(|err| ConnectError::Transport(format!("cannot dial peer address: {err}")))?;
+ 
+     let endpoint = match &address {
++        #[cfg(unix)]
+         PeerNetAddress::Uds(_) => {
+             // dummy endpoint required to specify an uds connector, it is not used anywhere
+             Endpoint::try_from("http://127.0.0.1").expect("/ should be a valid Uri")
+         }
++        #[cfg(not(unix))]
++        PeerNetAddress::Uds(_) => {
++            return Err(ConnectError::Transport(
++                "unix domain sockets are not supported on this platform".to_owned(),
++            ));
++        }
+         PeerNetAddress::Http(uri) => Channel::builder(uri.clone()).executor(TaskCenterExecutor),
+     };
+ 
+@@ -138,6 +146,7 @@ fn create_channel<P: ListenerPort + GrpcPort>(
+     };
+ 
+     Ok(match address {
++        #[cfg(unix)]
+         PeerNetAddress::Uds(uds_path) => {
+             endpoint.connect_with_connector_lazy(tower::service_fn(move |_: Uri| {
+                 let uds_path = uds_path.clone();
+@@ -146,6 +155,12 @@ fn create_channel<P: ListenerPort + GrpcPort>(
+                 }
+             }))
+         }
++        #[cfg(not(unix))]
++        PeerNetAddress::Uds(_) => {
++            return Err(ConnectError::Transport(
++                "unix domain sockets are not supported on this platform".to_owned(),
++            ));
++        }
+         PeerNetAddress::Http(uri) => {
+             connect_tonic_endpoint(endpoint, &uri, DNSResolution::Gai, tls_config)
+         }
+diff --git a/crates/core/src/network/net_util.rs b/crates/core/src/network/net_util.rs
+index 22ec60f..6424f9c 100644
+--- a/crates/core/src/network/net_util.rs
++++ b/crates/core/src/network/net_util.rs
+@@ -22,7 +22,10 @@ use hyper_util::rt::TokioIo;
+ use hyper_util::server::graceful::GracefulShutdown;
+ use rustls::pki_types::ServerName;
+ use tokio::io::{self, AsyncRead, AsyncWrite};
++#[cfg(unix)]
+ use tokio::net::UnixStream;
++#[cfg(not(unix))]
++type UnixStream = tokio::net::TcpStream;
+ use tokio::task::JoinHandle;
+ use tokio_util::either::Either;
+ use tonic::transport::{Channel, Endpoint};
+@@ -222,10 +225,27 @@ pub fn create_tonic_channel<
+         }
+     };
+     let endpoint = match &address {
++        #[cfg(unix)]
+         PeerNetAddress::Uds(_) => {
+             // dummy endpoint required to specify an uds connector, it is not used anywhere
+             Endpoint::try_from("http://127.0.0.1").expect("/ should be a valid Uri")
+         }
++        #[cfg(not(unix))]
++        PeerNetAddress::Uds(_) => {
++            let reason: Arc<str> =
++                "unix domain sockets are not supported on this platform".into();
++            return Endpoint::from_static("http://127.0.0.1").connect_with_connector_lazy(
++                tower::service_fn(move |_: Uri| {
++                    let reason = Arc::clone(&reason);
++                    async move {
++                        Err::<TokioIo<UnixStream>, _>(io::Error::new(
++                            io::ErrorKind::Unsupported,
++                            reason.to_string(),
++                        ))
++                    }
++                }),
++            );
++        }
+         PeerNetAddress::Http(uri) => Channel::builder(uri.clone()),
+     };
+ 
+@@ -237,6 +257,7 @@ pub fn create_tonic_channel<
+     let tls_config = address.is_tls().then(TlsClientConfig::global).flatten();
+ 
+     match address {
++        #[cfg(unix)]
+         PeerNetAddress::Uds(uds_path) => {
+             endpoint.connect_with_connector_lazy(tower::service_fn(move |_: Uri| {
+                 let uds_path = uds_path.clone();
+@@ -245,6 +266,8 @@ pub fn create_tonic_channel<
+                 }
+             }))
+         }
++        #[cfg(not(unix))]
++        PeerNetAddress::Uds(_) => unreachable!("returned early above"),
+         PeerNetAddress::Http(uri) => {
+             connect_tonic_endpoint(endpoint, &uri, dns_resolution, tls_config)
+         }
+diff --git a/crates/ingress-kafka/Cargo.toml b/crates/ingress-kafka/Cargo.toml
+index ba2c0d3..ec3d83f 100644
+--- a/crates/ingress-kafka/Cargo.toml
++++ b/crates/ingress-kafka/Cargo.toml
+@@ -41,7 +41,7 @@ parking_lot = { workspace = true }
+ # https://github.com/fede1024/rust-rdkafka/pull/803. The PR bumps librdkafka to 2.12.1 and enables WITH_CURL for
+ # librdkafka if the feature curl-static is enabled. Additionally, it cherry-picks https://github.com/confluentinc/librdkafka/pull/5182
+ # which prevents pulling in curl if it is not activated. The additional fixes in fix-build-script fix the musl build.
+-rdkafka = { version = "0.38", git = "https://github.com/restatedev/rust-rdkafka.git", rev = "e92cad90eff797a0dc29fa524cabb89b602ae234", features = ["libz-static", "cmake-build", "ssl-vendored", "zstd"] }
++rdkafka = { version = "0.38", path = "../../../gitdeps/rust-rdkafka-e92cad90eff797a0dc29fa524cabb89b602ae234", features = ["libz-static", "cmake-build", "zstd"] }
+ thiserror = { workspace = true }
+ tokio = { workspace = true, features = ["sync", "rt", "net", "time"] }
+ tracing = { workspace = true }
+diff --git a/crates/metadata-server/Cargo.toml b/crates/metadata-server/Cargo.toml
+index 7ae9fda..f3052c8 100644
+--- a/crates/metadata-server/Cargo.toml
++++ b/crates/metadata-server/Cargo.toml
+@@ -37,8 +37,8 @@ protobuf = "2.28.0"
+ # Tikv is using master. The released 0.7.0 is 2 years old and master contains a few
+ # improvements. We forked raft-rs to bump the rand dependency to v0.9.3 to resolve
+ # RUSTSEC-2026-0097.
+-raft = { git = "https://github.com/restatedev/raft-rs", rev = "9bab5c275ce25341f719c4f898bdca9577850a5d" }
+-raft-proto = { git = "https://github.com/restatedev/raft-rs", rev = "9bab5c275ce25341f719c4f898bdca9577850a5d" }
++raft = { path = "../../../gitdeps/raft-rs-9bab5c275ce25341f719c4f898bdca9577850a5d" }
++raft-proto = { path = "../../../gitdeps/raft-rs-9bab5c275ce25341f719c4f898bdca9577850a5d/proto" }
+ rand = { workspace = true }
+ rocksdb = { workspace = true }
+ serde = { workspace = true }
+diff --git a/crates/service-protocol-v4/build.rs b/crates/service-protocol-v4/build.rs
+index bc12124..6b28fe7 100644
+--- a/crates/service-protocol-v4/build.rs
++++ b/crates/service-protocol-v4/build.rs
+@@ -28,14 +28,10 @@ fn main() -> std::io::Result<()> {
+         .protoc_arg("--experimental_allow_proto3_optional")
+         .compile_protos(
+             &[
+-                Path::new("../../service-protocol/dev/restate/service/protocol.proto")
+-                    .canonicalize()
+-                    .unwrap(),
+-                Path::new("../../service-protocol/dev/restate/service/legacy.proto")
+-                    .canonicalize()
+-                    .unwrap(),
++                std::path::absolute(Path::new("../../service-protocol/dev/restate/service/protocol.proto")).unwrap(),
++                std::path::absolute(Path::new("../../service-protocol/dev/restate/service/legacy.proto")).unwrap(),
+             ],
+-            &[Path::new("../../service-protocol").canonicalize().unwrap()],
++            &[std::path::absolute(Path::new("../../service-protocol")).unwrap()],
+         )?;
+ 
+     let mut parsed_content: serde_json::Value = serde_json::from_reader(
+diff --git a/crates/types/build.rs b/crates/types/build.rs
+index fd68aec..4b96e0d 100644
+--- a/crates/types/build.rs
++++ b/crates/types/build.rs
+@@ -48,11 +48,9 @@ fn main() -> std::io::Result<()> {
+         )
+         .compile_protos(
+             &[
+-                Path::new("../../service-protocol/dev/restate/service/discovery.proto")
+-                    .canonicalize()
+-                    .unwrap(),
++                std::path::absolute(Path::new("../../service-protocol/dev/restate/service/discovery.proto")).unwrap(),
+             ],
+-            &[Path::new("../../service-protocol").canonicalize().unwrap()],
++            &[std::path::absolute(Path::new("../../service-protocol")).unwrap()],
+         )?;
+ 
+     // Common proto types for internal use
+diff --git a/crates/types/src/cluster_marker.rs b/crates/types/src/cluster_marker.rs
+index b6fd513..c575695 100644
+--- a/crates/types/src/cluster_marker.rs
++++ b/crates/types/src/cluster_marker.rs
+@@ -308,13 +308,19 @@ fn write_new_cluster_marker(
+     .map_err(ClusterValidationError::RenameFile)?;
+ 
+     // make sure the rename operation is persisted to disk by flushing the parent directory
+-    let parent = cluster_marker_filepath
+-        .parent()
+-        .expect("cluster marker file to be not the root");
+-    let parent_dir = File::open(parent).expect("to open parent directory");
+-    parent_dir
+-        .sync_all()
+-        .map_err(ClusterValidationError::SyncFile)?;
++    // (opening a directory as a file and fsyncing it is Unix-only; Windows rejects it)
++    #[cfg(unix)]
++    {
++        let parent = cluster_marker_filepath
++            .parent()
++            .expect("cluster marker file to be not the root");
++        let parent_dir = File::open(parent).expect("to open parent directory");
++        parent_dir
++            .sync_all()
++            .map_err(ClusterValidationError::SyncFile)?;
++    }
++    #[cfg(not(unix))]
++    let _ = cluster_marker_filepath;
+     Ok(())
+ }
+ 
+diff --git a/crates/types/src/net/listener.rs b/crates/types/src/net/listener.rs
+index 8a493fe..2ca4050 100644
+--- a/crates/types/src/net/listener.rs
++++ b/crates/types/src/net/listener.rs
+@@ -14,11 +14,16 @@ use std::net::SocketAddr;
+ use std::path::PathBuf;
+ use std::time::Duration;
+ 
++#[cfg(unix)]
+ use futures::future::OptionFuture;
+ use itertools::Itertools;
+ use listenfd::ListenFd;
+ use tokio::io;
+-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
++use tokio::net::{TcpListener, TcpStream};
++#[cfg(unix)]
++use tokio::net::{UnixListener, UnixStream};
++#[cfg(not(unix))]
++type UnixStream = TcpStream;
+ use tokio_util::either::Either;
+ use tracing::{debug, info};
+ 
+@@ -140,6 +145,19 @@ impl AddressBook {
+                 self.bind_tcp(bind_address).await?;
+             }
+         }
++        #[cfg(not(unix))]
++        if listener_options.listen_mode().is_uds_enabled()
++            && !listener_options.listen_mode().is_tcp_enabled()
++        {
++            return Err(ListenError::Other(io::Error::new(
++                io::ErrorKind::Unsupported,
++                format!(
++                    "[{}] unix domain sockets are not supported on this platform",
++                    P::NAME
++                ),
++            )));
++        }
++        #[cfg(unix)]
+         if listener_options.listen_mode().is_uds_enabled() {
+             if P::IS_ANONYMOUS_UDS_ALLOWED
+                 && let Some((listener, fd)) = next_unix_listener(listenfd)?
+@@ -194,6 +212,7 @@ impl AddressBook {
+         self.bind_tcp_listener::<P>(listener)
+     }
+ 
++    #[cfg(unix)]
+     fn bind_unix_listener<P: ListenerPort + 'static>(
+         &mut self,
+         listener: UnixListener,
+@@ -211,6 +230,7 @@ impl AddressBook {
+         Ok(())
+     }
+ 
++    #[cfg(unix)]
+     async fn bind_uds<P: ListenerPort + 'static>(
+         &mut self,
+         uds_path: &PathBuf,
+@@ -259,11 +279,18 @@ impl AddressBook {
+             .remove(&std::any::TypeId::of::<P>())
+             .unwrap_or_default();
+ 
+-        Listeners {
++        #[cfg(unix)]
++        let taken = Listeners {
+             tcp_listener: listeners.tcp_listener.take(),
+             unix_listener: listeners.unix_listener.take(),
+             _phantom: std::marker::PhantomData,
+-        }
++        };
++        #[cfg(not(unix))]
++        let taken = Listeners {
++            tcp_listener: listeners.tcp_listener.take(),
++            _phantom: std::marker::PhantomData,
++        };
++        taken
+     }
+ 
+     #[allow(dead_code)]
+@@ -316,6 +343,7 @@ fn next_tcp_listener(listenfd: &mut ListenFd) -> Result<Option<(TcpListener, usi
+     Ok(None)
+ }
+ 
++#[cfg(unix)]
+ fn next_unix_listener(
+     listenfd: &mut ListenFd,
+ ) -> Result<Option<(UnixListener, usize)>, ListenError> {
+@@ -336,6 +364,7 @@ pub enum ListenerSocket {
+         // bind address can be acquired from the listener
+         listener: TcpListener,
+     },
++    #[cfg(unix)]
+     #[display("unix:{}", path.display())]
+     Unix {
+         // bind address and listener addresses are the same
+@@ -348,12 +377,14 @@ impl ListenerSocket {
+     pub fn into_tcp_listener(self) -> Result<TcpListener, std::io::Error> {
+         match self {
+             ListenerSocket::Tcp { listener, .. } => Ok(listener),
++            #[cfg(unix)]
+             ListenerSocket::Unix { .. } => Err(std::io::Error::other(
+                 "cannot convert a UnixListener to a TcpListener",
+             )),
+         }
+     }
+ 
++    #[cfg(unix)]
+     pub fn into_unix_listener(self) -> Result<UnixListener, std::io::Error> {
+         match self {
+             ListenerSocket::Tcp { .. } => Err(std::io::Error::other(
+@@ -368,6 +399,7 @@ impl ListenerSocket {
+             ListenerSocket::Tcp { listener, .. } => {
+                 SocketAddress::Socket(listener.local_addr().unwrap())
+             }
++            #[cfg(unix)]
+             ListenerSocket::Unix { path, .. } => SocketAddress::Uds(path.clone()),
+         }
+     }
+@@ -382,11 +414,13 @@ struct AddressesErased {
+ #[derive(Default)]
+ struct ListenersErased {
+     tcp_listener: Option<TcpListener>,
++    #[cfg(unix)]
+     unix_listener: Option<UnixListener>,
+ }
+ 
+ impl Drop for ListenersErased {
+     fn drop(&mut self) {
++        #[cfg(unix)]
+         if let Some(listener) = self.unix_listener.take()
+             && let Ok(addr) = listener.local_addr()
+             && let Some(path) = addr.as_pathname()
+@@ -416,11 +450,13 @@ impl<P: ListenerPort + 'static> Addresses<P> {
+ #[derive(Default)]
+ pub struct Listeners<P: ListenerPort> {
+     tcp_listener: Option<TcpListener>,
++    #[cfg(unix)]
+     unix_listener: Option<UnixListener>,
+     _phantom: std::marker::PhantomData<P>,
+ }
+ 
+ impl<P: ListenerPort> Listeners<P> {
++    #[cfg(unix)]
+     pub fn new_unix_listener(uds_path: PathBuf) -> Result<Self, anyhow::Error> {
+         let unix_listener = UnixListener::bind(uds_path)?;
+         Ok(Self {
+@@ -433,6 +469,7 @@ impl<P: ListenerPort> Listeners<P> {
+ 
+ impl<P: ListenerPort> Drop for Listeners<P> {
+     fn drop(&mut self) {
++        #[cfg(unix)]
+         if let Some(listener) = self.unix_listener.take()
+             && let Ok(addr) = listener.local_addr()
+             && let Some(path) = addr.as_pathname()
+@@ -452,10 +489,17 @@ impl<P: ListenerPort> Listeners<P> {
+         self.tcp_listener.is_some()
+     }
+ 
++    #[cfg(unix)]
+     pub fn uds_enabled(&self) -> bool {
+         self.unix_listener.is_some()
+     }
+ 
++    #[cfg(not(unix))]
++    pub fn uds_enabled(&self) -> bool {
++        false
++    }
++
++    #[cfg(unix)]
+     pub fn uds_address(&self) -> Option<PathBuf> {
+         self.unix_listener.as_ref().map(|listener| {
+             listener
+@@ -467,6 +511,11 @@ impl<P: ListenerPort> Listeners<P> {
+         })
+     }
+ 
++    #[cfg(not(unix))]
++    pub fn uds_address(&self) -> Option<PathBuf> {
++        None
++    }
++
+     pub fn tcp_address(&self) -> Option<SocketAddr> {
+         self.tcp_listener
+             .as_ref()
+@@ -488,6 +537,7 @@ impl<P: ListenerPort> Listeners<P> {
+         }
+     }
+ 
++    #[cfg(unix)]
+     pub async fn try_accept(
+         &mut self,
+     ) -> Result<(Either<TcpStream, UnixStream>, SocketAddress), std::io::Error> {
+@@ -514,6 +564,22 @@ impl<P: ListenerPort> Listeners<P> {
+             }
+         }
+     }
++
++    #[cfg(not(unix))]
++    pub async fn try_accept(
++        &mut self,
++    ) -> Result<(Either<TcpStream, UnixStream>, SocketAddress), std::io::Error> {
++        match self.tcp_listener.as_mut() {
++            Some(listener) => {
++                let (tcp_stream, tcp_addr) = listener.accept().await?;
++                if let Err(err) = tcp_stream.set_nodelay(true) {
++                    debug!(%err, "Failed to set TCP_NODELAY on accepted connection from {tcp_addr}");
++                }
++                Ok((Either::Left(tcp_stream), SocketAddress::Socket(tcp_addr)))
++            }
++            None => panic!("No listeners are running"),
++        }
++    }
+ }
+ 
+ // With TypeIds as keys, there's no need to hash them. They are already hashes
+diff --git a/crates/types/src/net/selection.rs b/crates/types/src/net/selection.rs
+index 2abe770..4c03919 100644
+--- a/crates/types/src/net/selection.rs
++++ b/crates/types/src/net/selection.rs
+@@ -18,6 +18,7 @@
+ //! dials the same address on every retry and selects again only after observing a newer
+ //! configuration. Nothing dials candidates in order or falls through on failure.
+ 
++#[cfg(unix)]
+ use std::os::unix::net::SocketAddr as UnixSocketAddr;
+ 
+ use crate::config::TlsMode;
+@@ -65,7 +66,17 @@ pub fn select<'a, P: ListenerPort>(
+ /// the decision.
+ pub fn dialable<P: ListenerPort>(address: &AdvertisedAddress<P>, tls_mode: TlsMode) -> bool {
+     match address.clone().into_address() {
+-        Ok(PeerNetAddress::Uds(path)) => UnixSocketAddr::from_pathname(&path).is_ok(),
++        Ok(PeerNetAddress::Uds(path)) => {
++            #[cfg(unix)]
++            {
++                UnixSocketAddr::from_pathname(&path).is_ok()
++            }
++            #[cfg(not(unix))]
++            {
++                let _ = path;
++                false
++            }
++        }
+         Ok(peer) => match tls_mode {
+             TlsMode::Off => !peer.is_tls(),
+             TlsMode::Allow | TlsMode::Prefer => true,
+diff --git b/lite/examples/embed-server.rs b/lite/examples/embed-server.rs
+new file mode 100644
+index 0000000..4bbab9d
+--- /dev/null
++++ b/lite/examples/embed-server.rs
+@@ -0,0 +1,53 @@
++//! Minimal embedded Restate server for local testing on Windows.
++//!
++//! Starts the embedded single-node server on random TCP ports, prints
++//! `INGRESS=http://[::1]:<port>` and `ADMIN=http://[::1]:<port>` on stdout, and runs
++//! until stdin is closed or Ctrl-C is pressed. The URLs use the IPv6 loopback because the
++//! listeners bind `[::]`, which is IPv6-only on Windows.
++
++use std::io::{Read, Write};
++
++use restate_lite::{AddressKind, Options, Restate};
++
++#[tokio::main(flavor = "multi_thread")]
++async fn main() -> anyhow::Result<()> {
++    tracing_subscriber::fmt()
++        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
++        .with_writer(std::io::stderr)
++        .init();
++
++    let data_dir = std::env::args().nth(1).map(std::path::PathBuf::from);
++    let options = Options {
++        data_dir,
++        use_random_ports: true,
++        enable_tcp: true,
++        ..Default::default()
++    };
++    let restate = Restate::create(options).await?;
++    let addresses = restate.get_bound_addresses();
++    let port_of = |name: &str| -> Option<u16> {
++        addresses.iter().find_map(|address| {
++            if address.name == name && address.kind == AddressKind::Tcp {
++                address.address.rsplit(':').next()?.parse().ok()
++            } else {
++                None
++            }
++        })
++    };
++    let ingress = port_of("http-ingress-server").expect("ingress bound");
++    let admin = port_of("admin-api-server").expect("admin bound");
++    println!("INGRESS=http://[::1]:{ingress}");
++    println!("ADMIN=http://[::1]:{admin}");
++    std::io::stdout().flush()?;
++
++    let stdin_wait = tokio::task::spawn_blocking(|| {
++        let mut buf = [0u8; 1];
++        let _ = std::io::stdin().read(&mut buf);
++    });
++    tokio::select! {
++        _ = stdin_wait => {}
++        _ = tokio::signal::ctrl_c() => {}
++    }
++    restate.stop().await?;
++    Ok(())
++}
+diff --git a/lite/src/lib.rs b/lite/src/lib.rs
+index c6f25c2..66d7903 100644
+--- a/lite/src/lib.rs
++++ b/lite/src/lib.rs
+@@ -160,8 +160,10 @@ impl Restate {
+             .use_random_ports(Some(opts.use_random_ports))
+             .listen_mode(Some(if opts.enable_tcp {
+                 ListenMode::All
+-            } else {
++            } else if cfg!(unix) {
+                 ListenMode::Unix
++            } else {
++                ListenMode::Tcp
+             }))
+             .build()
+             .unwrap();
+@@ -278,22 +280,59 @@ impl Restate {
+     }
+ 
+     pub async fn discover_deployment(&self, url: &str) -> Result<()> {
+-        let admin_uds = self
+-            .get_bound_addresses()
+-            .iter()
+-            .find_map(|address| {
+-                if address.name == AdminPort::NAME && address.kind == AddressKind::Unix {
+-                    Some(address.address.clone())
++        let admin_tcp = self.get_bound_addresses().iter().find_map(|address| {
++            if address.name == AdminPort::NAME && address.kind == AddressKind::Tcp {
++                let bind: std::net::SocketAddr = address.address.parse().ok()?;
++                let addr = if bind.ip().is_unspecified() {
++                    match bind.ip() {
++                        std::net::IpAddr::V4(_) => std::net::SocketAddr::new(
++                            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
++                            bind.port(),
++                        ),
++                        std::net::IpAddr::V6(_) => std::net::SocketAddr::new(
++                            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
++                            bind.port(),
++                        ),
++                    }
+                 } else {
+-                    None
+-                }
+-            })
+-            .expect("admin is always set");
+-        // register mock service
+-        let client = reqwest::Client::builder().unix_socket(admin_uds).build()?;
++                    bind
++                };
++                Some(addr)
++            } else {
++                None
++            }
++        });
++
++        let (client, discovery_url) = if let Some(addr) = admin_tcp {
++            (
++                reqwest::Client::builder().build()?,
++                format!("http://{addr}/deployments"),
++            )
++        } else {
++            #[cfg(unix)]
++            {
++                let admin_uds = self
++                    .get_bound_addresses()
++                    .iter()
++                    .find_map(|address| {
++                        if address.name == AdminPort::NAME && address.kind == AddressKind::Unix {
++                            Some(address.address.clone())
++                        } else {
++                            None
++                        }
++                    })
++                    .expect("admin is always set");
++                let client = reqwest::Client::builder().unix_socket(admin_uds).build()?;
++                (client, "http://local/deployments".to_owned())
++            }
++            #[cfg(not(unix))]
++            {
++                anyhow::bail!("admin is not bound on a TCP address; cannot discover deployment");
++            }
++        };
+         let discovery_payload = serde_json::json!({"uri": url.to_owned()}).to_string();
+         let discovery_result = client
+-            .post("http://local/deployments")
++            .post(&discovery_url)
+             .header(http::header::CONTENT_TYPE, "application/json")
+             .body(discovery_payload)
+             .send()
+diff --git a/workspace-hack/Cargo.toml b/workspace-hack/Cargo.toml
+index 395e231..1b2aa90 100644
+--- a/workspace-hack/Cargo.toml
++++ b/workspace-hack/Cargo.toml
+@@ -1,275 +1,6 @@
+-# This file is generated by `cargo hakari`.
+-# To regenerate, run:
+-#     cargo hakari generate
+-
+ [package]
+ name = "restate-workspace-hack"
+-# must be 0.0.1 to work with cargo-chef
+ version = "0.0.1"
+ edition = "2021"
+ description = "workspace-hack package, managed by hakari"
+-# You can choose to publish this crate: see https://docs.rs/cargo-hakari/latest/cargo_hakari/publishing.
+ publish = false
+-
+-# The parts of the file between the BEGIN HAKARI SECTION and END HAKARI SECTION comments
+-# are managed by hakari.
+-
+-### BEGIN HAKARI SECTION
+-[dependencies]
+-adaptive-timeout = { version = "0.0.1-alpha.4", features = ["schemars", "serde", "sync", "tokio"] }
+-ahash = { version = "0.8", features = ["serde"] }
+-arrayvec = { version = "0.7" }
+-arrow = { version = "60", features = ["canonical_extension_types", "chrono-tz", "ipc_compression", "prettyprint"] }
+-arrow-array = { version = "60", default-features = false, features = ["chrono-tz"] }
+-arrow-cast = { version = "60", default-features = false, features = ["prettyprint"] }
+-arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
+-arrow-schema = { version = "60", default-features = false, features = ["canonical_extension_types"] }
+-aws-config = { version = "1", features = ["behavior-version-latest"] }
+-aws-credential-types = { version = "1", default-features = false, features = ["hardcoded-credentials", "test-util"] }
+-aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
+-aws-lc-sys = { version = "0.47", default-features = false, features = ["prebuilt-nasm"] }
+-aws-runtime = { version = "1", default-features = false, features = ["event-stream"] }
+-aws-sdk-sts = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+-aws-sigv4 = { version = "1", features = ["sign-eventstream"] }
+-aws-smithy-http = { version = "0.64", default-features = false, features = ["event-stream"] }
+-aws-smithy-types = { version = "1", default-features = false, features = ["byte-stream-poll-next", "rt-tokio", "test-util"] }
+-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
+-bilrost = { version = "0.1016", default-features = false, features = ["auto-optimize", "bytestring", "derive", "smallvec", "std"] }
+-bitflags = { version = "2", default-features = false, features = ["std"] }
+-block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
+-bytes = { version = "1", features = ["serde"] }
+-bytestring = { version = "1", default-features = false, features = ["serde"] }
+-chrono = { version = "0.4", features = ["serde"] }
+-clap = { version = "4", default-features = false, features = ["color", "derive", "env", "error-context", "help", "std", "suggestions", "usage", "wrap_help"] }
+-clap_builder = { version = "4", default-features = false, features = ["color", "env", "std", "suggestions", "usage", "wrap_help"] }
+-comfy-table = { version = "8", features = ["custom_styling"] }
+-compact_str = { version = "0.10", default-features = false, features = ["bytes", "serde", "std"] }
+-crc32fast = { version = "1" }
+-criterion = { version = "0.8", features = ["async_tokio"] }
+-crossbeam-epoch = { version = "0.9" }
+-crossbeam-utils = { version = "0.8" }
+-dashmap = { version = "6", default-features = false, features = ["inline"] }
+-datafusion = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["crypto_expressions", "datetime_expressions", "encoding_expressions", "nested_expressions", "recursive_protection", "regex_expressions", "sql", "unicode_expressions"] }
+-datafusion-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["object_store", "recursive_protection", "sql"] }
+-datafusion-datasource = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-datasource-arrow = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-datasource-csv = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-datasource-json = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-expr = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto", "recursive_protection", "sql"] }
+-datafusion-functions = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", features = ["crypto_expressions"] }
+-datafusion-functions-nested = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["sql"] }
+-datafusion-functions-table = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-physical-expr = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto", "recursive_protection"] }
+-datafusion-physical-expr-common = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-physical-plan = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", default-features = false, features = ["proto"] }
+-datafusion-sql = { git = "https://github.com/apache/datafusion", rev = "7fcfb8f22355995dfd5cf214e965e01f02a1d383", features = ["recursive_protection"] }
+-deranged = { version = "0.5", features = ["serde"] }
+-derive_more = { version = "2", features = ["add", "add_assign", "as_ref", "debug", "deref", "deref_mut", "display", "from", "from_str", "index", "index_mut", "into", "into_iterator", "is_variant", "try_from", "try_unwrap"] }
+-digest = { version = "0.11", features = ["alloc", "mac", "oid", "zeroize"] }
+-either = { version = "1", features = ["use_std"] }
+-enum-map = { version = "3", features = ["serde"] }
+-event-listener = { version = "5" }
+-flate2 = { version = "1", features = ["zlib-rs"] }
+-foldhash = { version = "0.2" }
+-form_urlencoded = { version = "1" }
+-futures-channel = { version = "0.3", features = ["sink"] }
+-futures-core = { version = "0.3" }
+-futures-executor = { version = "0.3" }
+-futures-sink = { version = "0.3" }
+-futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+-gardal = { version = "0.1", features = ["async"] }
+-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+-half = { version = "2", default-features = false, features = ["num-traits"] }
+-hashbrown-3575ec1268b04181 = { package = "hashbrown", version = "0.15" }
+-hashbrown-582f2526e08bb6a0 = { package = "hashbrown", version = "0.14", default-features = false, features = ["inline-more", "raw"] }
+-hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17" }
+-hdrhistogram = { version = "7" }
+-hex = { version = "0.4" }
+-hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+-hyper = { version = "1", features = ["full"] }
+-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "logging", "native-tokio", "ring", "tls12"] }
+-hyper-util = { version = "0.1", features = ["full"] }
+-indexmap = { version = "2", features = ["serde"] }
+-ipnet = { version = "2", features = ["serde"] }
+-itertools-3575ec1268b04181 = { package = "itertools", version = "0.15" }
+-itertools-582f2526e08bb6a0 = { package = "itertools", version = "0.14" }
+-lexical-parse-float = { version = "1", features = ["format"] }
+-lexical-parse-integer = { version = "1", default-features = false, features = ["format", "std"] }
+-lexical-util = { version = "1", default-features = false, features = ["format", "parse-floats", "parse-integers", "std", "write-floats", "write-integers"] }
+-libc = { version = "0.2", features = ["extra_traits"] }
+-libz-sys = { version = "1", features = ["static"] }
+-log = { version = "0.4", default-features = false, features = ["std"] }
+-md-5 = { version = "0.11" }
+-memchr = { version = "2" }
+-moka = { version = "0.12", features = ["future", "logging", "sync"] }
+-nom = { version = "7" }
+-num-bigint-9fbad63c4bcf4a8f = { package = "num-bigint", version = "0.4" }
+-num-bigint-d8f496e17d97b5cb = { package = "num-bigint", version = "0.5" }
+-num-integer = { version = "0.1", features = ["i128"] }
+-num-traits = { version = "0.2", features = ["i128", "libm"] }
+-object_store = { version = "0.14", features = ["aws", "azure", "gcp"] }
+-once_cell = { version = "1", features = ["critical-section"] }
+-petgraph = { version = "0.8" }
+-portable-atomic = { version = "1" }
+-proc-macro2 = { version = "1" }
+-prost = { version = "0.14" }
+-prost-types = { version = "0.14" }
+-protobuf = { version = "2", default-features = false, features = ["with-bytes"] }
+-quanta = { version = "0.12" }
+-quote = { version = "1" }
+-rand = { version = "0.9" }
+-rdkafka = { git = "https://github.com/restatedev/rust-rdkafka.git", rev = "e92cad90eff797a0dc29fa524cabb89b602ae234", features = ["cmake-build", "curl-static", "gssapi-vendored", "libz-static", "ssl-vendored", "zstd"] }
+-rdkafka-sys = { git = "https://github.com/restatedev/rust-rdkafka.git", rev = "e92cad90eff797a0dc29fa524cabb89b602ae234", default-features = false, features = ["cmake-build", "curl-static", "gssapi-vendored", "libz-static", "ssl-vendored", "zstd"] }
+-regex = { version = "1" }
+-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+-regex-syntax = { version = "0.8" }
+-reqwest = { version = "0.13", default-features = false, features = ["default-tls", "form", "http2", "json", "query", "rustls-no-provider", "stream"] }
+-rustls = { version = "0.23", default-features = false, features = ["logging", "prefer-post-quantum", "ring", "std", "tls12"] }
+-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
+-schemars = { version = "1", features = ["bytes1"] }
+-semver = { version = "1", features = ["serde"] }
+-serde = { version = "1", features = ["alloc", "derive", "rc"] }
+-serde_core = { version = "1", features = ["alloc", "rc"] }
+-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }
+-serde_with = { version = "3", features = ["base64", "hex", "json"] }
+-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+-sketches-ddsketch = { version = "0.3", default-features = false, features = ["use_serde"] }
+-slab = { version = "0.4" }
+-smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
+-sqlparser = { version = "0.63", default-features = false, features = ["recursive-protection", "visitor"] }
+-syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
+-tempfile = { version = "3" }
+-thiserror = { version = "2" }
+-time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde"] }
+-tokio-rustls = { version = "0.26", features = ["ring"] }
+-tokio-stream = { version = "0.1", features = ["net", "sync"] }
+-tokio-util = { version = "0.7", features = ["codec", "io-util", "net", "rt", "time"] }
+-toml_datetime-3b31131e45eafb45 = { package = "toml_datetime", version = "0.6", default-features = false, features = ["serde"] }
+-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
+-toml_edit = { version = "0.25" }
+-toml_parser = { version = "1" }
+-toml_writer = { version = "1" }
+-tonic = { version = "0.14", features = ["gzip", "tls-native-roots", "tls-ring", "zstd"] }
+-tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "limit", "load-shed"] }
+-tower-http = { version = "0.7", default-features = false, features = ["compression-br", "compression-gzip", "compression-zstd", "cors", "limit", "normalize-path", "trace"] }
+-tracing = { version = "0.1", features = ["log", "max_level_trace", "release_max_level_debug"] }
+-tracing-core = { version = "0.1" }
+-tracing-log = { version = "0.2" }
+-tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "parking_lot"] }
+-ulid = { version = "3", features = ["serde"] }
+-url = { version = "2", features = ["serde"] }
+-utoipa = { version = "6", features = ["axum_extras", "time"] }
+-uuid = { version = "1", features = ["js", "serde", "v4", "v7"] }
+-winnow = { version = "1" }
+-xxhash-rust = { version = "0.8", default-features = false, features = ["std", "xxh3"] }
+-zeroize = { version = "1", features = ["derive"] }
+-zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
+-zstd = { version = "0.14" }
+-zstd-safe = { version = "8", default-features = false, features = ["arrays", "legacy", "std", "zdict_builder"] }
+-zstd-sys = { version = "2", features = ["experimental", "std"] }
+-
+-[build-dependencies]
+-bitflags = { version = "2", default-features = false, features = ["std"] }
+-bytes = { version = "1", features = ["serde"] }
+-deranged = { version = "0.5", features = ["serde"] }
+-derive_more-impl = { version = "2", features = ["add", "add_assign", "as_ref", "debug", "deref", "deref_mut", "display", "from", "from_str", "index", "index_mut", "into", "into_iterator", "is_variant", "try_from", "try_unwrap"] }
+-displaydoc = { version = "0.2" }
+-either = { version = "1", features = ["use_std"] }
+-foldhash = { version = "0.2" }
+-hashbrown-3575ec1268b04181 = { package = "hashbrown", version = "0.15" }
+-hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17" }
+-indexmap = { version = "2", features = ["serde"] }
+-itertools-3575ec1268b04181 = { package = "itertools", version = "0.15" }
+-itertools-582f2526e08bb6a0 = { package = "itertools", version = "0.14" }
+-libc = { version = "0.2", features = ["extra_traits"] }
+-log = { version = "0.4", default-features = false, features = ["std"] }
+-memchr = { version = "2" }
+-nom = { version = "7" }
+-once_cell = { version = "1", features = ["critical-section"] }
+-petgraph = { version = "0.8" }
+-portable-atomic = { version = "1" }
+-proc-macro2 = { version = "1" }
+-prost = { version = "0.14" }
+-prost-build = { version = "0.14", features = ["cleanup-markdown"] }
+-prost-types = { version = "0.14" }
+-protobuf = { version = "2", default-features = false, features = ["with-bytes"] }
+-quote = { version = "1" }
+-regex = { version = "1" }
+-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+-regex-syntax = { version = "0.8" }
+-semver = { version = "1", features = ["serde"] }
+-serde = { version = "1", features = ["alloc", "derive", "rc"] }
+-serde_core = { version = "1", features = ["alloc", "rc"] }
+-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }
+-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+-syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+-tempfile = { version = "3" }
+-thiserror = { version = "2" }
+-time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde"] }
+-time-macros = { version = "0.2", default-features = false, features = ["formatting", "parsing", "serde"] }
+-toml_datetime-3b31131e45eafb45 = { package = "toml_datetime", version = "0.6", default-features = false, features = ["serde"] }
+-toml_datetime-dff4ba8e3ae991db = { package = "toml_datetime", version = "1", features = ["serde"] }
+-toml_edit = { version = "0.25" }
+-toml_parser = { version = "1" }
+-toml_writer = { version = "1" }
+-utoipa-gen = { version = "6", default-features = false, features = ["axum_extras", "time"] }
+-winnow = { version = "1" }
+-
+-[target.x86_64-unknown-linux-gnu.dependencies]
+-clap = { version = "4" }
+-crossterm = { version = "0.29" }
+-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+-hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs"] }
+-jemalloc_pprof = { version = "0.9", default-features = false, features = ["flamegraph", "symbolize"] }
+-libc = { version = "0.2", default-features = false, features = ["use_std"] }
+-mio = { version = "1", features = ["net", "os-ext"] }
+-nix = { version = "0.31", features = ["fs", "ioctl", "poll", "signal", "term"] }
+-num = { version = "0.4" }
+-pprof_util = { version = "0.8", default-features = false, features = ["flamegraph"] }
+-prost = { version = "0.14", default-features = false, features = ["no-recursion-limit"] }
+-rustix = { version = "1", features = ["fs", "stdio", "termios"] }
+-tikv-jemalloc-ctl = { version = "0.7", features = ["stats", "use_std"] }
+-tikv-jemalloc-sys = { version = "0.7", features = ["profiling", "stats", "unprefixed_malloc_on_supported_platforms"] }
+-tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+-tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
+-
+-[target.x86_64-unknown-linux-gnu.build-dependencies]
+-cc = { version = "1", default-features = false, features = ["parallel"] }
+-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+-libc = { version = "0.2", default-features = false, features = ["use_std"] }
+-prost = { version = "0.14", default-features = false, features = ["no-recursion-limit"] }
+-rustix = { version = "1", features = ["fs", "stdio", "termios"] }
+-
+-[target.aarch64-apple-darwin.dependencies]
+-clap = { version = "4" }
+-crossterm = { version = "0.29" }
+-errno = { version = "0.3" }
+-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+-hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs"] }
+-jemalloc_pprof = { version = "0.9", default-features = false, features = ["flamegraph", "symbolize"] }
+-libc = { version = "0.2", default-features = false, features = ["use_std"] }
+-nix = { version = "0.31", features = ["fs", "ioctl", "poll", "signal", "term"] }
+-num = { version = "0.4" }
+-pprof_util = { version = "0.8", default-features = false, features = ["flamegraph"] }
+-prost = { version = "0.14", default-features = false, features = ["no-recursion-limit"] }
+-rustix = { version = "1", features = ["fs", "stdio", "termios"] }
+-security-framework-sys = { version = "2" }
+-tikv-jemalloc-ctl = { version = "0.7", features = ["stats", "use_std"] }
+-tikv-jemalloc-sys = { version = "0.7", features = ["profiling", "stats", "unprefixed_malloc_on_supported_platforms"] }
+-tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+-tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
+-
+-[target.aarch64-apple-darwin.build-dependencies]
+-cc = { version = "1", default-features = false, features = ["parallel"] }
+-errno = { version = "0.3" }
+-getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+-libc = { version = "0.2", default-features = false, features = ["use_std"] }
+-prost = { version = "0.14", default-features = false, features = ["no-recursion-limit"] }
+-rustix = { version = "1", features = ["fs", "stdio", "termios"] }
+-
+-### END HAKARI SECTION
+-
+-# The workspace-hack only exists to unify features, so its dependencies are never used directly.
+-[lints.cargo]
+-unused_dependencies = "allow"

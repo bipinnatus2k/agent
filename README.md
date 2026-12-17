@@ -59,7 +59,17 @@ cargo clippy --workspace --all-targets -- -D warnings    # lints
 cargo fmt --all -- --check  # formatting check (drop "-- --check" to format)
 ```
 
-Integration tests need Docker: `restate-sdk-testcontainers` starts a real Restate server in a container for them. On a machine without Docker they are skipped cleanly — the tests are gated behind the `restate-integration` cargo feature, which plain `cargo test` does not enable. CI runs them on Ubuntu only (GitHub's Windows runners have no Docker); Windows CI builds and runs unit tests only.
+Integration tests need a Restate server. Two ways to provide one:
+
+- **Docker (CI):** `restate-sdk-testcontainers` starts a real Restate server in a container. On a machine without Docker the tests are skipped cleanly — the tests are gated behind the `restate-integration` cargo feature, which plain `cargo test` does not enable. CI runs them on Ubuntu only (GitHub's Windows runners have no Docker).
+- **Embedded server on Windows (local):** Restate's server crates are Unix-only upstream, so `tools/restate-lite-windows/` carries a patch that makes the embeddable `restate-lite` build on Windows and a script that produces an `embed-server.exe`. Set `AGENT_RESTATE_EMBED_SERVER` to that binary and the same integration tests run against the embedded server instead of Docker:
+
+  ```sh
+  bash tools/restate-lite-windows/prepare.sh
+  AGENT_RESTATE_EMBED_SERVER='<path to embed-server.exe>' cargo test -p agent-restate --features restate-integration
+  ```
+
+  See [tools/restate-lite-windows/README.md](tools/restate-lite-windows/README.md) for details.
 
 ## Configuration
 

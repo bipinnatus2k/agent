@@ -250,6 +250,29 @@ fn the_shell_choice_defaults_to_auto() {
     );
 }
 
+/// `ShellChoice::Auto` must pick a shell that actually works. On Windows this is the
+/// regression test for picking the WSL launcher stub from System32 over a working Git Bash.
+#[tokio::test]
+async fn the_auto_shell_runs_a_line() {
+    let root = TempRoot::new("exec-auto-shell");
+    let hand = root.hand();
+
+    let request = ExecRequest::new(ExecProgram::ShellLine {
+        shell: Shell::Auto,
+        line: "echo auto-shell-ok".to_owned(),
+    });
+    let output = match with_deadline("exec", 60, hand.exec(request, Default::default())).await {
+        Ok(output) => output,
+        Err(agent_hand::HandError::NoShell) => {
+            eprintln!("skipping: no shell is available for ShellChoice::Auto");
+            return;
+        }
+        Err(other) => panic!("the auto shell could not be started: {other:?}"),
+    };
+    assert_eq!(output.exit_code, Some(0), "{output:?}");
+    assert!(output.stdout.text.contains("auto-shell-ok"), "{output:?}");
+}
+
 #[tokio::test]
 async fn an_explicit_shell_program_runs_a_line() {
     let root = TempRoot::new("exec-custom-shell");

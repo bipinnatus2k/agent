@@ -478,12 +478,12 @@ impl ResolvedShell {
 
 /// Resolves the shell a [`Shell`] names, or the one [`Shell::Auto`] selects here.
 fn resolve_shell(shell: &Shell, choice: &ShellChoice) -> Result<ResolvedShell, HandError> {
-    let named_bash = || {
-        if find_on_path("bash") {
-            Ok(ResolvedShell::unix_shell("bash"))
-        } else {
-            Err(HandError::NoShell)
-        }
+    let named_bash = || match find_bash() {
+        // The full path matters on Windows: `Command::new("bash")` searches the system
+        // directory before PATH and would pick the WSL launcher stub (System32\bash.exe)
+        // over a working Git Bash earlier on PATH.
+        Some(program) => Ok(ResolvedShell::unix_shell(program.into_os_string())),
+        None => Err(HandError::NoShell),
     };
 
     match shell {
@@ -495,44 +495,67 @@ fn resolve_shell(shell: &Shell, choice: &ShellChoice) -> Result<ResolvedShell, H
             ShellChoice::Bash => named_bash(),
             ShellChoice::PowerShell => powershell_shell(),
             ShellChoice::Program(program) => Ok(ResolvedShell::unix_shell(program.clone())),
-            ShellChoice::Auto => {
-                if find_on_path("bash") {
-                    Ok(ResolvedShell::unix_shell("bash"))
-                } else {
-                    powershell_shell()
-                }
-            }
+            ShellChoice::Auto => named_bash().or_else(|_| powershell_shell()),
         },
     }
 }
 
 /// `pwsh` when it is on `PATH`, otherwise `powershell`, otherwise no shell at all.
 fn powershell_shell() -> Result<ResolvedShell, HandError> {
-    if find_on_path("pwsh") {
-        Ok(ResolvedShell::powershell("pwsh"))
-    } else if find_on_path("powershell") {
-        Ok(ResolvedShell::powershell("powershell"))
+    if let Some(program) = find_on_path("pwsh") {
+        Ok(ResolvedShell::powershell(program.into_os_string()))
+    } else if let Some(program) = find_on_path("powershell") {
+        Ok(ResolvedShell::powershell(program.into_os_string()))
     } else {
         Err(HandError::NoShell)
     }
 }
 
-/// Whether a program is on `PATH`.
+/// A `bash` on `PATH`, skipping the Windows WSL launcher stubs.
+///
+/// Windows ships `System32\bash.exe` (and a WindowsApps alias) as the WSL launcher even when no
+/// distribution is installed; it fails every command line, so it is not a usable `bash`.
+fn find_bash() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter_map(|directory| program_in_directory(&directory, "bash"))
+        .find(|candidate| !is_wsl_launcher(candidate))
+}
+
+/// Whether a `bash` found on `PATH` is a Windows WSL launcher stub rather than a usable shell.
+#[cfg(windows)]
+fn is_wsl_launcher(candidate: &Path) -> bool {
+    let lower = candidate.to_string_lossy().to_lowercase();
+    if lower.contains("\\windowsapps\\") {
+        return true;
+    }
+    candidate
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| name.eq_ignore_ascii_case("System32"))
+}
+
+/// Only Windows has WSL launcher stubs.
+#[cfg(not(windows))]
+fn is_wsl_launcher(_candidate: &Path) -> bool {
+    false
+}
+
+/// The first executable named `program` on `PATH`, in `PATH` order.
 ///
 /// On Windows the platform's executable extensions are tried as well, so `bash` finds
 /// `bash.exe`.
-fn find_on_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|directory| program_in_directory(&directory, program))
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|directory| program_in_directory(&directory, program))
 }
 
-/// Whether `directory` holds `program` as an executable.
+/// The executable for `program` in `directory`, if there is one.
 #[cfg(windows)]
-fn program_in_directory(directory: &Path, program: &str) -> bool {
-    if directory.join(program).is_file() {
-        return true;
+fn program_in_directory(directory: &Path, program: &str) -> Option<PathBuf> {
+    let bare = directory.join(program);
+    if bare.is_file() {
+        return Some(bare);
     }
     let extensions = std::env::var_os("PATHEXT")
         .map(|value| value.to_string_lossy().into_owned())
@@ -540,13 +563,15 @@ fn program_in_directory(directory: &Path, program: &str) -> bool {
     extensions
         .split(';')
         .filter(|extension| !extension.is_empty())
-        .any(|extension| directory.join(format!("{program}{extension}")).is_file())
+        .map(|extension| directory.join(format!("{program}{extension}")))
+        .find(|candidate| candidate.is_file())
 }
 
-/// Whether `directory` holds `program` as an executable.
+/// The executable for `program` in `directory`, if there is one.
 #[cfg(not(windows))]
-fn program_in_directory(directory: &Path, program: &str) -> bool {
-    directory.join(program).is_file()
+fn program_in_directory(directory: &Path, program: &str) -> Option<PathBuf> {
+    let candidate = directory.join(program);
+    candidate.is_file().then_some(candidate)
 }
 
 /// Builds the spawnable command for a request.

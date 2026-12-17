@@ -12,6 +12,7 @@
 //! container through `restate-sdk-testcontainers`.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -24,8 +25,16 @@ use agent_restate::{
     RuntimeConfig, StatusReply, SubmitInput, endpoint,
 };
 use restate_sdk::ingress::ReqwestClient;
-use restate_sdk::prelude::Json;
+use restate_sdk::prelude::{Endpoint, HttpServer, Json};
 use restate_sdk_testcontainers::{StartedTestEnvironment, TestEnvironment};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+
+/// When set, the integration tests run against this embedded-restate server binary instead of
+/// starting a testcontainer. The binary takes a data-directory argument, prints
+/// `INGRESS=<url>` and `ADMIN=<url>` on stdout, and runs until stdin is closed.
+const EMBED_SERVER_ENV: &str = "AGENT_RESTATE_EMBED_SERVER";
 
 /// A temporary directory removed on drop.
 struct TempDir {
@@ -56,14 +65,145 @@ impl Drop for TempDir {
     }
 }
 
-/// One running test environment: endpoint, Restate container, scripted model and temp dirs.
+/// The Restate server a test runs against: a testcontainer in Docker, or a separately built
+/// embedded server process when `AGENT_RESTATE_EMBED_SERVER` is set. The payloads are held only
+/// so they are dropped with the context.
+#[allow(dead_code)]
+enum TestServer {
+    Container(Box<StartedTestEnvironment>),
+    Embedded(Box<EmbeddedServer>),
+}
+
+/// An embedded Restate server process, its endpoint-server cancellation handle and its data
+/// directory. Dropped first among the context's fields, so the process is gone before the temp
+/// directories are removed.
+struct EmbeddedServer {
+    child: Child,
+    // Keeping stdin open keeps the server running; dropping it asks the server to stop.
+    _stdin: Option<ChildStdin>,
+    // Dropping the sender stops the endpoint server task.
+    _endpoint_cancel: oneshot::Sender<()>,
+    _data_dir: TempDir,
+}
+
+impl Drop for EmbeddedServer {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        // Wait for the process to exit so its data directory can be removed on Windows.
+        for _ in 0..400 {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
+    }
+}
+
+/// One running test environment: endpoint, Restate server, scripted model and temp dirs.
 struct TestContext {
-    // Dropped first so the endpoint server stops before the temp directories disappear.
-    _environment: StartedTestEnvironment,
+    // Dropped first so the server stops before the temp directories disappear.
+    _server: TestServer,
     model: Arc<ScriptedModel>,
     client: ReqwestClient,
     _archive_dir: TempDir,
     root_dir: TempDir,
+}
+
+/// Starts the embedded server binary, serves the endpoint on a random loopback port and
+/// registers it with the server's admin API. Returns the ingress URL to talk to.
+async fn start_embedded(binary: &Path, endpoint: Endpoint) -> (TestServer, String) {
+    let data_dir = TempDir::new("restate");
+    let mut child = Command::new(binary)
+        .arg(data_dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|error| {
+            panic!(
+                "could not start embedded Restate server {}: {error}",
+                binary.display()
+            )
+        });
+    let stdin = child.stdin.take();
+    let stdout = child
+        .stdout
+        .take()
+        .expect("embedded server stdout is piped");
+    let mut lines = BufReader::new(stdout).lines();
+
+    let mut ingress = None;
+    let mut admin = None;
+    while ingress.is_none() || admin.is_none() {
+        let line = tokio::time::timeout(Duration::from_secs(180), lines.next_line())
+            .await
+            .expect("embedded Restate server did not print its addresses in time")
+            .expect("read embedded Restate server stdout")
+            .expect("embedded Restate server exited before printing its addresses");
+        if let Some(url) = line.strip_prefix("INGRESS=") {
+            ingress = Some(url.to_owned());
+        } else if let Some(url) = line.strip_prefix("ADMIN=") {
+            admin = Some(url.to_owned());
+        }
+    }
+    let ingress = ingress.expect("INGRESS line");
+    let admin = admin.expect("ADMIN line");
+
+    // Serve the endpoint on a random loopback port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the endpoint server");
+    let port = listener.local_addr().expect("endpoint address").port();
+    let (endpoint_cancel, cancel_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        HttpServer::new(endpoint)
+            .serve_with_cancel(listener, cancel_rx)
+            .await;
+    });
+
+    // Register the endpoint with the embedded server's admin API.
+    let http = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("build the admin client");
+    let payload = serde_json::json!({
+        "uri": format!("http://127.0.0.1:{port}/"),
+        "additional_headers": null,
+        "use_http_11": false,
+        "force": false,
+        "dry_run": false,
+    })
+    .to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let failure = match http
+            .post(format!("{admin}/deployments"))
+            .header("content-type", "application/json")
+            .body(payload.clone())
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => break,
+            Ok(response) => {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                format!("status {status}: {body}")
+            }
+            Err(error) => error.to_string(),
+        };
+        if Instant::now() >= deadline {
+            panic!("could not register the endpoint with the embedded server: {failure}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let server = TestServer::Embedded(Box::new(EmbeddedServer {
+        child,
+        _stdin: stdin,
+        _endpoint_cancel: endpoint_cancel,
+        _data_dir: data_dir,
+    }));
+    (server, ingress)
 }
 
 impl TestContext {
@@ -86,19 +226,21 @@ impl TestContext {
         let provider = FixedModelProvider::new(model);
         let deps = Arc::new(Deps::new(config, archive, Arc::new(provider)));
         let endpoint = endpoint(deps);
-        let environment = TestEnvironment::new()
-            .start(endpoint)
-            .await
-            .expect("start Restate test environment");
-        let client = ReqwestClient::connect(
-            environment
-                .ingress_url()
-                .parse()
-                .expect("parse ingress url"),
-        )
-        .expect("connect ingress client");
+        let (server, ingress_url) = match std::env::var_os(EMBED_SERVER_ENV) {
+            Some(binary) => start_embedded(Path::new(&binary), endpoint).await,
+            None => {
+                let environment = TestEnvironment::new()
+                    .start(endpoint)
+                    .await
+                    .expect("start Restate test environment");
+                let ingress_url = environment.ingress_url();
+                (TestServer::Container(Box::new(environment)), ingress_url)
+            }
+        };
+        let client = ReqwestClient::connect(ingress_url.parse().expect("parse ingress url"))
+            .expect("connect ingress client");
         Self {
-            _environment: environment,
+            _server: server,
             model: scripted,
             client,
             _archive_dir: archive_dir,

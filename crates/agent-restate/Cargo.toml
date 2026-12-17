@@ -23,7 +23,11 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 
 [dev-dependencies]
 restate-sdk-testcontainers = "0.13"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# Used only by the embedded-server path of the integration tests
+# (`AGENT_RESTATE_EMBED_SERVER`), which registers the endpoint with the embedded server's admin
+# API.
+reqwest = { version = "0.13", default-features = false, features = ["http2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "process", "io-util"] }
 
 [features]
 restate-integration = []

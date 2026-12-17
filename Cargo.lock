@@ -103,6 +103,7 @@ dependencies = [
  "agent-plugin",
  "agent-tools",
  "async-trait",
+ "reqwest",
  "restate-sdk",
  "restate-sdk-testcontainers",
  "serde",
