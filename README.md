@@ -2,8 +2,8 @@
 
 An always-on AI agent runtime written in Rust, built on [Restate](https://restate.dev), a durable-execution engine. What makes it different: the agent decides for itself when to compact its context, a durable Brain is paired with disposable Hands, and every conversation is durable, with a transcript that is never lost.
 
-<!-- Replace OWNER with your GitHub user or org once this repository is pushed. -->
-[![CI](https://github.com/OWNER/agent/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/agent/actions/workflows/ci.yml)
+<!-- Replace bipinnatus2k with your GitHub user or org if this repository is moved. -->
+[![CI](https://github.com/bipinnatus2k/agent/actions/workflows/ci.yml/badge.svg)](https://github.com/bipinnatus2k/agent/actions/workflows/ci.yml)
 
 ## Status
 
