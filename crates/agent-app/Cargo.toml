@@ -4,11 +4,30 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+name = "agent_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent"
+path = "src/main.rs"
+
 [dependencies]
+agent-archive = { path = "../agent-archive" }
+agent-core = { path = "../agent-core" }
+agent-hand = { path = "../agent-hand" }
+agent-model = { path = "../agent-model" }
+agent-restate = { path = "../agent-restate" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 dirs = "7"
+restate-sdk = { version = "0.13", features = ["reqwest-client"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "io-std", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [lints]
 workspace = true

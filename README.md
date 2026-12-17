@@ -7,7 +7,9 @@ An always-on AI agent runtime written in Rust, built on [Restate](https://restat
 
 ## Status
 
-Early and under active development — **not ready for use**: no agent can be run yet. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Implemented so far: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`), the model seam and its `genai` adapter (`agent-model`), the plugin seam (`agent-plugin`), the built-in tools including image reading (`agent-tools`), and the configuration loader (`agent-app`). The Step machine that ties them together (`agent-restate`) is not written yet.
+Early and under active development — **not ready for use**. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Every crate has an implementation: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`), the model seam and its `genai` adapter (`agent-model`), the plugin seam (`agent-plugin`), the built-in tools including image reading (`agent-tools`), the transcript archive (`agent-archive`), the Conversation object and never-waiting Step machine (`agent-restate`), and the configuration loader plus `agent` CLI (`agent-app`).
+
+Two paths have not been exercised yet: the Restate integration tests need Docker and run in CI on Ubuntu only, and the live `genai` network path has never been called against a real provider.
 
 No license has been chosen yet. Until one is, you may read this repository, but **no permission to reuse, modify or distribute the code is granted**.
 
@@ -40,9 +42,10 @@ A virtual-manifest Cargo workspace; every crate lives under `crates/`.
 | `agent-hand` | Execution environments (Hands): shell, files; a local adapter and a scripted test double | implemented |
 | `agent-model` | The model seam and provider adapters (`genai`) | implemented; the live network path is untested |
 | `agent-plugin` | Plugin registry and traits | implemented |
-| `agent-tools` | Built-in tools: `shell`, `read`, `write`, `edit`, and the Brain tools | implemented; Brain effects are performed by the runtime, not yet written |
-| `agent-app` | CLI and configuration (`agent.toml`) | configuration loader only; no CLI yet |
-| `agent-restate` | The Conversation object and the never-waiting Step machine on Restate | planned |
+| `agent-tools` | Built-in tools: `shell`, `read`, `write`, `edit`, and the Brain tools | implemented |
+| `agent-archive` | Transcript archive: one append-only JSONL log per Conversation plus content-addressed blobs | implemented |
+| `agent-restate` | The Conversation object and the never-waiting Step machine on Restate | implemented; integration tests run in CI only |
+| `agent-app` | Configuration (`agent.toml`) and the `agent` CLI | implemented |
 
 ## Development
 
@@ -60,7 +63,7 @@ Integration tests need Docker: `restate-sdk-testcontainers` starts a real Restat
 
 ## Configuration
 
-`agent-app` reads `agent.toml`. The intended default shape:
+`agent-app` reads `agent.toml` (missing keys fall back to built-in defaults; a missing file means all defaults). The intended default shape:
 
 ```toml
 [restate]
@@ -89,18 +92,20 @@ large_output_bytes = 65536
 retention = "forever"
 ```
 
-Planned CLI verbs:
+The CLI verbs (`agent --help`, `agent <verb> --help`):
 
 | Verb | What it does |
 |---|---|
-| `agent send` | Deliver an input to a conversation |
-| `agent steer` | Send a Steer to a Run in progress (takes effect after the current batch of tool calls) |
-| `agent stop` | Stop the current Run |
+| `agent serve` | Start the Restate endpoint that serves the runtime (default `127.0.0.1:9080`) |
+| `agent send <conversation> <message...>` | Send a message to a conversation; `--steer` delivers it as a Steer for the active Run |
+| `agent steer <conversation> <message...>` | Send a Steer to a Run in progress (takes effect after the current batch of tool calls) |
+| `agent stop <conversation>` | Stop the current Run |
+| `agent status <conversation>` | Show the status of a conversation |
+| `agent events <conversation> [--from N] [--limit N] [--follow]` | Show a conversation's transcript entries |
 | `agent asks` | List open Attentions |
-| `agent answer` | Answer an Attention |
-| `agent events` | Show a conversation's recent events |
-| `agent chat` | Talk with an agent interactively |
-| `agent start` | Start the runtime |
+| `agent answer <conversation> <attention-id> <answer...>` | Answer an open question or approval |
+| `agent chat [conversation]` | Talk with a conversation interactively (default conversation `me`) |
+| `agent version` | Print the version |
 
 ## More
 
