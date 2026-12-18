@@ -1,0 +1,17 @@
+[package]
+name = "agent-embed-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This crate is its own workspace on purpose: it depends on a patched Restate fork and is only
+# built explicitly for local Windows integration tests. The main workspace never depends on it.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+# Pinned to the fork that carries tools/restate-lite-windows/windows.patch. After the first build
+# replaces this branch with `rev = "<commit>"` (or commit embed-server/Cargo.lock) to pin it.
+restate-lite = { git = "https://github.com/bipinnatus2k/restate", branch = "windows-lite" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
