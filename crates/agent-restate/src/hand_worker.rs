@@ -85,7 +85,9 @@ async fn execute_hand_tool(
     let Some(tool) = deps.hand_tool(&request.tool_name) else {
         return ToolCallResponse::failure(format!("unknown hand tool `{}`", request.tool_name));
     };
-    let root = deps.config().root_path(request.root.as_deref());
+    let profile = deps.config().agent_profile(&request.conversation);
+    let root = profile.root_path(request.root.as_deref());
+    let max_hand_seconds = profile.max_hand_seconds;
     let call = ToolCallRequest::new(
         request.call_id.clone(),
         request.tool_name.clone(),
@@ -102,6 +104,7 @@ async fn execute_hand_tool(
                 let tool_context = LocalToolContext {
                     deps: deps_for_tool,
                     root,
+                    max_hand_seconds,
                 };
                 let response = match tool.execute(call, &tool_context).await {
                     Ok(response) => response,
@@ -127,6 +130,7 @@ async fn execute_hand_tool(
 struct LocalToolContext {
     deps: Arc<Deps>,
     root: PathBuf,
+    max_hand_seconds: u64,
 }
 
 #[async_trait]
@@ -148,7 +152,7 @@ impl ToolContext for LocalToolContext {
                 cwd,
                 timeout_seconds,
             } => {
-                let timeout = timeout_seconds.unwrap_or(config.max_hand_seconds).max(1);
+                let timeout = timeout_seconds.unwrap_or(self.max_hand_seconds).max(1);
                 let mut request =
                     ExecRequest::shell_line(command).timeout(Duration::from_secs(timeout));
                 if let Some(cwd) = cwd {
@@ -342,6 +346,7 @@ mod tests {
         let context = LocalToolContext {
             deps,
             root: root.clone(),
+            max_hand_seconds: 600,
         };
         let write = context
             .run_in_hand(HandWork::WriteFile {
@@ -378,6 +383,7 @@ mod tests {
         let context = LocalToolContext {
             deps: Arc::clone(&deps),
             root: root.clone(),
+            max_hand_seconds: 600,
         };
         let output = context
             .run_in_hand(HandWork::ReadImage {

@@ -14,20 +14,22 @@
 //! * `shell.program` maps `auto`/`bash`/`powershell` onto `agent-hand`'s `ShellChoice`.
 //! * `agents.default.vision` maps onto the model request limit `send_images`: only `never` turns
 //!   images off.
-//! * `archive.large_output_bytes` maps onto the runtime's tool-output policy threshold.
+//! * `archive.large_output_bytes` maps onto the runtime's tool-output policy threshold;
+//!   `archive.compress_after_days` and `archive.retention` map onto the archive maintenance
+//!   settings the `agent serve` background task reads.
 //! * `[ask] timeout` and `on_timeout` map onto the runtime's attention timeout and the answer
 //!   used when an `ask` tool Attention times out; `agents.default.hand_timeout_answer` maps onto
 //!   the answer used when an approval for a Hand tool call times out.
-//! * `agents.default.instructions` names a file; [`runtime_config`] stays pure and leaves the
-//!   text empty. The CLI reads the file with [`load_instructions`] and sets it on the returned
-//!   configuration.
+//! * Every `[agents.<name>]` section becomes a named [`AgentProfile`] in
+//!   [`RuntimeConfig::named_agents`]. A Conversation whose key starts with `<name>` (before the
+//!   first `/`) uses that profile; Children inherit their parent's profile because their key
+//!   starts with the parent's key; other Conversations use `[agents.default]`.
+//! * `[[schedule]]` entries become [`ScheduledInput`]s with a parsed [`CronSchedule`]; an invalid
+//!   cron expression is a mapping error.
+//! * `agents.default.instructions` and `agents.<name>.instructions` name files; [`runtime_config`]
+//!   stays pure and leaves the texts empty. The CLI reads the files with [`apply_instructions`]
+//!   (or [`load_instructions`] for the default agent) and sets them on the returned configuration.
 //! * `plugins` is left at the runtime default (`builtin`).
-//!
-//! # Settings not mapped yet
-//!
-//! The runtime configuration has no field for `archive.retention`, `archive.compress_after_days`,
-//! `[[schedule]]` or named `[agents.<name>]` sections. [`runtime_config`] ignores them; the CLI
-//! uses [`unmapped_settings`] to print a warning line for each non-default one when serving.
 //!
 //! # Pure helpers
 //!
@@ -36,14 +38,19 @@
 //! the CLI and unit-tested here.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use agent_core::{AnswerValue, AttentionKind, Entry, EntryKind, PermissionRule, RuleSet, Verdict};
 use agent_hand::ShellChoice;
 use agent_model::Limits;
-use agent_restate::{AskRecord, ModelConfig as RuntimeModelConfig, RuntimeConfig, TimeoutAnswer};
+use agent_restate::{
+    AgentProfile, AskRecord, CronSchedule, ModelConfig as RuntimeModelConfig, RuntimeConfig,
+    ScheduledInput, TimeoutAnswer,
+};
 
 use crate::config::{
-    Config, ShellProgram, TimeoutAnswer as ConfigTimeoutAnswer, Verdict as ConfigVerdict, Vision,
+    AgentConfig, Config, ShellProgram, TimeoutAnswer as ConfigTimeoutAnswer,
+    Verdict as ConfigVerdict, Vision,
 };
 
 /// Maximum number of characters of free text shown by [`format_entry`] and
@@ -61,7 +68,8 @@ const MAX_TEXT_CHARS: usize = 120;
 ///
 /// * the default model named by `agents.default.model` is not defined in `[models]`;
 /// * a permission rule has an empty pattern;
-/// * the permission rules contain a duplicate pattern.
+/// * the permission rules contain a duplicate pattern;
+/// * a `[[schedule]]` entry has an invalid cron expression.
 pub fn runtime_config(cfg: &Config) -> anyhow::Result<RuntimeConfig> {
     let default_model = cfg.agents.default.model.as_str();
     if !cfg.models.contains_key(default_model) {
@@ -128,46 +136,53 @@ pub fn runtime_config(cfg: &Config) -> anyhow::Result<RuntimeConfig> {
     runtime.max_hand_seconds = cfg.agents.default.max_hand_seconds;
     runtime.max_hand_calls_per_step = cfg.limits.max_hand_calls_per_step as usize;
     runtime.transient_retries = cfg.limits.transient_retries;
+    runtime.archive_compress_after =
+        Duration::from_secs(u64::from(cfg.archive.compress_after_days) * 24 * 60 * 60);
+    runtime.archive_retention = cfg.archive.retention.duration();
+    for (name, agent) in &cfg.agents.named {
+        runtime
+            .named_agents
+            .insert(name.clone(), map_agent_profile(agent));
+    }
+    runtime.schedules = cfg
+        .schedule
+        .iter()
+        .map(|schedule| {
+            let cron = CronSchedule::parse(&schedule.every)
+                .map_err(|error| anyhow::anyhow!("[[schedule]] to `{}`: {error}", schedule.to))?;
+            Ok(ScheduledInput {
+                cron,
+                to: schedule.to.clone(),
+                message: schedule.message.clone(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     // `plugins` keeps the `RuntimeConfig::new` default: the built-in plugin only.
 
     Ok(runtime)
 }
 
-/// Lists the configuration settings that are set to a non-default value but are not mapped onto
-/// [`RuntimeConfig`] yet.
+/// Maps one `[agents.<name>]` entry onto a runtime [`AgentProfile`].
 ///
-/// The CLI prints one warning line per returned string when serving. An empty vector means every
-/// non-default setting is understood by the runtime.
-pub fn unmapped_settings(cfg: &Config) -> Vec<String> {
-    let defaults = Config::default();
-    let mut warnings = Vec::new();
+/// `instructions` is left empty; the CLI fills it from the instructions file with
+/// [`apply_instructions`].
+fn map_agent_profile(agent: &AgentConfig) -> AgentProfile {
+    AgentProfile {
+        model: agent.model.clone(),
+        instructions: None,
+        root: PathBuf::from(&agent.root),
+        max_children: agent.max_children as usize,
+        max_steps: agent.max_steps,
+        max_hand_seconds: agent.max_hand_seconds,
+        hand_timeout_answer: map_timeout_answer(agent.hand_timeout_answer),
+        send_images: agent.vision != Vision::Never,
+    }
+}
 
-    if !cfg.agents.named.is_empty() {
-        let names = cfg
-            .agents
-            .named
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        warnings.push(format!(
-            "[agents.<name>] sections are not mapped to the runtime yet (ignored: {names})"
-        ));
-    }
-    if !cfg.schedule.is_empty() {
-        warnings
-            .push("[[schedule]] entries are not mapped to the runtime yet (ignored)".to_owned());
-    }
-    if cfg.archive.retention != defaults.archive.retention {
-        warnings.push("archive.retention is not mapped to the runtime yet (ignored)".to_owned());
-    }
-    if cfg.archive.compress_after_days != defaults.archive.compress_after_days {
-        warnings.push(
-            "archive.compress_after_days is not mapped to the runtime yet (ignored)".to_owned(),
-        );
-    }
-
-    warnings
+/// Reads an instructions file at `path`.
+fn read_instructions_file(path: &str) -> anyhow::Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("could not read the instructions file `{path}`: {error}"))
 }
 
 /// Reads the instructions file named by `agents.default.instructions`, if one is configured.
@@ -178,10 +193,24 @@ pub fn load_instructions(cfg: &Config) -> anyhow::Result<Option<String>> {
     let Some(path) = cfg.agents.default.instructions.as_deref() else {
         return Ok(None);
     };
-    let text = std::fs::read_to_string(path).map_err(|error| {
-        anyhow::anyhow!("could not read the instructions file `{path}`: {error}")
-    })?;
-    Ok(Some(text))
+    Ok(Some(read_instructions_file(path)?))
+}
+
+/// Loads the instructions files for the default agent and every named agent onto `runtime`.
+///
+/// Relative paths are resolved against the current working directory. A missing or unreadable
+/// file is an error naming the path.
+pub fn apply_instructions(runtime: &mut RuntimeConfig, cfg: &Config) -> anyhow::Result<()> {
+    runtime.instructions = load_instructions(cfg)?;
+    for (name, agent) in &cfg.agents.named {
+        let Some(path) = agent.instructions.as_deref() else {
+            continue;
+        };
+        if let Some(profile) = runtime.named_agents.get_mut(name) {
+            profile.instructions = Some(read_instructions_file(path)?);
+        }
+    }
+    Ok(())
 }
 
 /// Maps the configuration file's verdict onto `agent-core`'s verdict.
@@ -526,6 +555,119 @@ transient_retries = 0
         assert_eq!(runtime.max_hand_calls_per_step, 8);
         assert_eq!(runtime.transient_retries, 5);
         assert_eq!(runtime.plugins, vec!["builtin".to_owned()]);
+        assert!(runtime.named_agents.is_empty());
+        assert!(runtime.schedules.is_empty());
+    }
+
+    #[test]
+    fn runtime_config_maps_archive_maintenance_settings() {
+        let defaults = runtime_config(&Config::from_toml("").expect("defaults"))
+            .expect("mapping should succeed");
+        assert_eq!(
+            defaults.archive_compress_after,
+            Duration::from_secs(7 * 24 * 60 * 60)
+        );
+        assert_eq!(defaults.archive_retention, None);
+
+        let config = parsed("[archive]\ncompress_after_days = 3\nretention = \"5 days\"\n");
+        let runtime = runtime_config(&config).expect("mapping should succeed");
+        assert_eq!(
+            runtime.archive_compress_after,
+            Duration::from_secs(3 * 24 * 60 * 60)
+        );
+        assert_eq!(
+            runtime.archive_retention,
+            Some(Duration::from_secs(5 * 24 * 60 * 60))
+        );
+    }
+
+    #[test]
+    fn runtime_config_maps_named_agents_and_schedules() {
+        let config = parsed(
+            r#"
+[models.main]
+name = "deepseek/deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[models.fast]
+name = "openai/gpt-4o-mini"
+api_key_env = "OPENAI_API_KEY"
+
+[agents.default]
+model = "main"
+max_steps = 50
+hand_timeout_answer = "deny"
+
+[agents.chief]
+model = "fast"
+root = "chief-work"
+max_children = 2
+max_steps = 30
+max_hand_seconds = 90
+hand_timeout_answer = "reject"
+vision = "never"
+
+[[schedule]]
+every = "0 9 * * 1-5"
+to = "chief"
+message = "morning report"
+
+[[schedule]]
+every = "*/15 * * * *"
+to = "me"
+message = "ping"
+"#,
+        );
+
+        let runtime = runtime_config(&config).expect("mapping should succeed");
+
+        assert_eq!(runtime.named_agents.len(), 1);
+        let chief = runtime
+            .named_agents
+            .get("chief")
+            .expect("chief profile is mapped");
+        assert_eq!(chief.model, "fast");
+        assert_eq!(chief.instructions, None);
+        assert_eq!(chief.root, PathBuf::from("chief-work"));
+        assert_eq!(chief.max_children, 2);
+        assert_eq!(chief.max_steps, 30);
+        assert_eq!(chief.max_hand_seconds, 90);
+        assert_eq!(chief.hand_timeout_answer, TimeoutAnswer::Reject);
+        assert!(!chief.send_images);
+
+        let profile = runtime.agent_profile("chief/scout");
+        assert_eq!(profile.model, "fast");
+        assert_eq!(profile.max_steps, 30);
+        let default_profile = runtime.agent_profile("me");
+        assert_eq!(default_profile.model, "main");
+        assert_eq!(default_profile.max_steps, 50);
+        assert_eq!(default_profile.hand_timeout_answer, TimeoutAnswer::Deny);
+        assert!(default_profile.send_images);
+
+        assert_eq!(runtime.schedules.len(), 2);
+        assert_eq!(runtime.schedules[0].cron.expression(), "0 9 * * 1-5");
+        assert_eq!(runtime.schedules[0].to, "chief");
+        assert_eq!(runtime.schedules[0].message, "morning report");
+        assert_eq!(runtime.schedules[1].cron.expression(), "*/15 * * * *");
+        assert_eq!(runtime.schedules[1].to, "me");
+        assert_eq!(runtime.schedules[1].message, "ping");
+    }
+
+    #[test]
+    fn runtime_config_rejects_an_invalid_schedule_cron_expression() {
+        let config = parsed(
+            r#"
+[[schedule]]
+every = "61 * * * *"
+to = "chief"
+message = "morning report"
+"#,
+        );
+        let error = runtime_config(&config).expect_err("invalid cron must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("61 * * * *"), "{message}");
+        assert!(message.contains("minute field"), "{message}");
+        assert!(message.contains("chief"), "{message}");
     }
 
     #[test]
@@ -588,61 +730,6 @@ transient_retries = 0
     }
 
     #[test]
-    fn unmapped_settings_reports_only_non_default_values() {
-        let defaults = Config::from_toml("").expect("defaults");
-        assert!(unmapped_settings(&defaults).is_empty());
-
-        let config = parsed(
-            r#"
-[agents.default]
-instructions = "agent.md"
-hand_timeout_answer = "deny"
-
-[agents.chief]
-max_children = 2
-
-[ask]
-timeout = "30m"
-
-[archive]
-large_output_bytes = 4096
-compress_after_days = 3
-retention = "5 days"
-
-[[schedule]]
-every = "0 9 * * 1-5"
-message = "morning report"
-"#,
-        );
-        let warnings = unmapped_settings(&config);
-        let joined = warnings.join("\n");
-        for needle in [
-            "agents.<name>",
-            "chief",
-            "archive.retention",
-            "archive.compress_after_days",
-            "[[schedule]]",
-        ] {
-            assert!(
-                joined.contains(needle),
-                "missing warning for {needle}: {joined}"
-            );
-        }
-        for mapped in [
-            "agents.default.instructions",
-            "hand_timeout_answer",
-            "[ask]",
-            "archive.large_output_bytes",
-        ] {
-            assert!(
-                !joined.contains(mapped),
-                "mapped setting {mapped} must not be warned about: {joined}"
-            );
-        }
-        assert_eq!(warnings.len(), 4, "{joined}");
-    }
-
-    #[test]
     fn load_instructions_reads_the_configured_file_or_reports_its_path() {
         let defaults = Config::from_toml("").expect("defaults");
         assert_eq!(
@@ -672,6 +759,48 @@ message = "morning report"
             error.to_string().contains("/no/such/agent-instructions.md"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn apply_instructions_loads_default_and_named_agent_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-app-apply-instructions-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let default_path = dir.join("default.md");
+        let chief_path = dir.join("chief.md");
+        std::fs::write(&default_path, "DEFAULT-INSTRUCTIONS").expect("write default");
+        std::fs::write(&chief_path, "CHIEF-INSTRUCTIONS").expect("write chief");
+        let config = parsed(&format!(
+            "[agents.default]\ninstructions = {:?}\n\n[agents.chief]\ninstructions = {:?}\n\n[agents.scout]\nmax_children = 2\n",
+            default_path.to_string_lossy().replace('\\', "/"),
+            chief_path.to_string_lossy().replace('\\', "/")
+        ));
+
+        let mut runtime = runtime_config(&config).expect("mapping should succeed");
+        apply_instructions(&mut runtime, &config).expect("instructions load");
+
+        assert_eq!(
+            runtime.instructions.as_deref(),
+            Some("DEFAULT-INSTRUCTIONS")
+        );
+        assert_eq!(
+            runtime.named_agents["chief"].instructions.as_deref(),
+            Some("CHIEF-INSTRUCTIONS")
+        );
+        assert_eq!(
+            runtime.named_agents["scout"].instructions.as_deref(),
+            Some("DEFAULT-INSTRUCTIONS"),
+            "a named agent without its own instructions inherits the default file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let missing = parsed("[agents.chief]\ninstructions = \"/no/such/chief.md\"\n");
+        let mut runtime = runtime_config(&missing).expect("mapping should succeed");
+        let error = apply_instructions(&mut runtime, &missing)
+            .expect_err("missing named instructions must be an error");
+        assert!(error.to_string().contains("/no/such/chief.md"), "{error}");
     }
 
     #[test]

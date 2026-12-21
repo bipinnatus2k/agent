@@ -19,6 +19,7 @@ agent-hand = { path = "../agent-hand" }
 agent-model = { path = "../agent-model" }
 agent-restate = { path = "../agent-restate" }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
 restate-sdk = { version = "0.13", features = ["reqwest-client"] }

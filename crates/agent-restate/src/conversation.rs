@@ -948,7 +948,9 @@ async fn handle_timer(
     {
         let config = deps.config();
         let choice = if pending.approval {
-            config.hand_timeout_answer
+            config
+                .agent_profile(conversation.as_str())
+                .hand_timeout_answer
         } else {
             config.ask_on_timeout
         };
@@ -1152,6 +1154,7 @@ async fn perform_step(
     state: &mut ConversationState,
 ) -> Result<(), HandlerError> {
     let config = deps.config();
+    let profile = config.agent_profile(conversation.as_str());
     let Some(run) = state.current_run.clone() else {
         return Ok(());
     };
@@ -1161,7 +1164,7 @@ async fn perform_step(
     {
         return Ok(());
     }
-    if run.steps >= config.max_steps {
+    if run.steps >= profile.max_steps {
         append_simple(
             deps,
             conversation,
@@ -1177,9 +1180,9 @@ async fn perform_step(
 
     // Build the model request from the bounded window.
     let hooks = deps.resolve_plugins().hooks();
-    let root = config.root_path(state.root.as_deref());
+    let root = profile.root_path(state.root.as_deref());
     let sections = deps.resolve_plugins().prompt_sections();
-    let system = crate::prompt::system_prompt(config, &root, &sections);
+    let system = crate::prompt::system_prompt(config, &profile, &root, &sections);
     let tool_definitions = deps.tool_definitions();
     let transcript = match materialize_window(&state.window, Some(&run.id)) {
         Ok(transcript) => transcript,
@@ -1228,7 +1231,7 @@ async fn perform_step(
         &context,
         &system,
         &tool_definitions,
-        config.model_limits,
+        profile.model_limits(config.model_limits),
         &resolver,
     ) {
         Ok(request) => request,
@@ -1245,7 +1248,7 @@ async fn perform_step(
     };
 
     // Think once.
-    let model_name = config.default_model.clone();
+    let model_name = profile.model.clone();
     let model = match deps.models().model(&model_name) {
         Ok(model) => model,
         Err(message) => {
@@ -1485,7 +1488,10 @@ async fn perform_brain_effect(
             message,
             root,
         } => {
-            let max_children = deps.config().max_children;
+            let max_children = deps
+                .config()
+                .agent_profile(conversation.as_str())
+                .max_children;
             let first_time = !state.children.iter().any(|existing| existing == &name);
             if first_time && state.children.len() >= max_children {
                 append_tool_result(
@@ -1900,7 +1906,9 @@ async fn perform_compact(
     let next_sequence = state.next_sequence;
     let synthetic_id = EntryId::new(format!("e{next_sequence}")).map_err(map_id_error)?;
     let config = deps.config();
+    let profile = config.agent_profile(conversation.as_str());
     let policy = config.tool_output_policy();
+    let limits = profile.model_limits(config.model_limits);
 
     let first_plan = match plan_compact_window(
         &state.window,
@@ -1961,13 +1969,13 @@ async fn perform_compact(
         }
     };
 
-    let model = match deps.models().model(&config.default_model) {
+    let model = match deps.models().model(&profile.model) {
         Ok(model) => model,
         Err(message) => {
             return fail_compact(ctx, deps, conversation, state, call, message);
         }
     };
-    let summary_request = crate::compaction::summary_request(&plan, config.model_limits);
+    let summary_request = crate::compaction::summary_request(&plan, limits);
     let summary = match run_model(
         ctx,
         Arc::clone(&model),
@@ -1984,7 +1992,7 @@ async fn perform_compact(
     };
     let turn_context =
         if plan.turn_context_required() && !plan.request().turn_context_source_text().is_empty() {
-            let request = crate::compaction::turn_context_request(&plan, config.model_limits);
+            let request = crate::compaction::turn_context_request(&plan, limits);
             match run_model(
                 ctx,
                 model,

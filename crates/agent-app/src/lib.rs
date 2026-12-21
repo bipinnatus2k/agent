@@ -12,4 +12,6 @@
 //! be unit-tested without a network or a Restate server.
 
 pub mod config;
+pub mod maintenance;
 pub mod runtime;
+pub mod scheduler;

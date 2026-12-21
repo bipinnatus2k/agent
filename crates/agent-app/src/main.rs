@@ -21,8 +21,7 @@ use std::time::Duration;
 
 use agent_app::config::Config;
 use agent_app::runtime::{
-    format_ask_record, format_entry, load_instructions, parse_answer, runtime_config,
-    unmapped_settings,
+    apply_instructions, format_ask_record, format_entry, parse_answer, runtime_config,
 };
 use agent_archive::Archive;
 use agent_core::AttentionId;
@@ -220,17 +219,29 @@ fn init_tracing(level: Option<&str>) {
 async fn serve(config_path: &Path, listen: &str) -> anyhow::Result<()> {
     let cfg = load_config(config_path)?;
     init_tracing(cfg.log_level.as_deref());
-    for warning in unmapped_settings(&cfg) {
-        eprintln!("warning: {warning}");
-    }
     let mut runtime = runtime_config(&cfg)?;
-    runtime.instructions = load_instructions(&cfg)?;
+    apply_instructions(&mut runtime, &cfg)?;
+    let schedules = runtime.schedules.clone();
+    let archive_compress_after = runtime.archive_compress_after;
+    let archive_retention = runtime.archive_retention;
+    let ingress_url = cfg.restate.url.clone();
     let archive_dir = runtime.archive_dir.clone();
-    let archive = Archive::open(archive_dir.clone())
-        .with_context(|| format!("could not open the archive at {}", archive_dir.display()))?;
+    let archive = Arc::new(
+        Archive::open(archive_dir.clone())
+            .with_context(|| format!("could not open the archive at {}", archive_dir.display()))?,
+    );
     let provider = GenaiModelProvider::from_config(&runtime);
-    let deps = Deps::new(runtime, Arc::new(archive), Arc::new(provider));
+    let deps = Deps::new(runtime, Arc::clone(&archive), Arc::new(provider));
     let endpoint = agent_restate::endpoint(Arc::new(deps));
+    tokio::spawn(agent_app::maintenance::run(
+        archive,
+        archive_compress_after,
+        archive_retention,
+        agent_app::maintenance::DEFAULT_INTERVAL,
+    ));
+    if !schedules.is_empty() {
+        tokio::spawn(agent_app::scheduler::run(schedules, ingress_url));
+    }
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("invalid listen address `{listen}`"))?;

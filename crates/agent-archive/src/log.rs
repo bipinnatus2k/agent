@@ -12,9 +12,11 @@
 //! duplicate check still scans the whole file, and runs are recorded rarely.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_core::{Entry, EntryId, Run, RunId};
 
@@ -23,6 +25,9 @@ use crate::record::LogRecord;
 
 /// Size of one chunk in the backwards tail scan.
 const READ_CHUNK: usize = 64 * 1024;
+
+/// Counter making temporary sibling file names unique within this process.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// One parsed log line with its one-based line number.
 pub(crate) struct StoredLine {
@@ -40,13 +45,132 @@ pub(crate) struct LoadedLog {
     pub(crate) entries: Vec<Entry>,
 }
 
+/// Returns the compressed sibling path for a plaintext log path (`<path>.zst`).
+pub(crate) fn compressed_path(path: &Path) -> PathBuf {
+    let mut compressed = path.as_os_str().to_owned();
+    compressed.push(".zst");
+    PathBuf::from(compressed)
+}
+
+/// Returns whether `path` names a compressed log file (a name ending in `.jsonl.zst`).
+pub(crate) fn is_compressed_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".jsonl.zst"))
+}
+
+/// Returns a unique temporary sibling path next to `path` for atomic replacement writes.
+pub(crate) fn temp_sibling(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map_or_else(OsString::new, OsString::from);
+    let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".tmp{}-{serial}", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Decodes zstd-compressed log bytes, naming `path` in I/O errors.
+fn decode_zstd(path: &Path, encoded: &[u8]) -> Result<Vec<u8>, ArchiveError> {
+    zstd::stream::decode_all(encoded).map_err(|source| ArchiveError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 /// Reads a file's bytes, treating an absent file as empty.
+///
+/// When the plaintext log is absent but its compressed `.jsonl.zst` sibling exists, the
+/// compressed bytes are decoded in memory; this keeps reads transparent for compressed logs.
 fn read_file(path: &Path) -> Result<Vec<u8>, ArchiveError> {
     match fs::read(path) {
         Ok(bytes) => Ok(bytes),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            let compressed = compressed_path(path);
+            match fs::read(&compressed) {
+                Ok(encoded) => decode_zstd(&compressed, &encoded),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(source) => Err(ArchiveError::Io {
+                    path: compressed,
+                    source,
+                }),
+            }
+        }
         Err(source) => Err(ArchiveError::Io {
             path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Writes `bytes` to a temporary file and flushes them to the OS.
+fn write_bytes_flushed(path: &Path, bytes: &[u8]) -> Result<(), ArchiveError> {
+    let mut file = fs::File::create(path).map_err(|source| ArchiveError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    file.write_all(bytes).map_err(|source| ArchiveError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    file.flush().map_err(|source| ArchiveError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Decodes a compressed log into its plaintext sibling if only `.jsonl.zst` exists.
+///
+/// The plaintext bytes are written to a temporary file next to `path` and renamed into place,
+/// so a crash never leaves a partial plaintext log. The compressed file is removed after the
+/// rename. An existing plaintext log always wins; a leftover compressed sibling is removed
+/// because it is stale (a crash can leave both after rehydration or compression).
+fn rehydrate_if_compressed(path: &Path) -> Result<(), ArchiveError> {
+    let compressed = compressed_path(path);
+    match fs::metadata(path) {
+        Ok(_) => {
+            return match fs::remove_file(&compressed) {
+                Ok(()) => Ok(()),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(ArchiveError::Io {
+                    path: compressed,
+                    source,
+                }),
+            };
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(ArchiveError::Io {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    }
+    let encoded = match fs::read(&compressed) {
+        Ok(encoded) => encoded,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(ArchiveError::Io {
+                path: compressed,
+                source,
+            });
+        }
+    };
+    let bytes = decode_zstd(&compressed, &encoded)?;
+    let temp = temp_sibling(path);
+    if let Err(error) = write_bytes_flushed(&temp, &bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(source) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(ArchiveError::Io {
+            path: path.to_owned(),
+            source,
+        });
+    }
+    match fs::remove_file(&compressed) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(ArchiveError::Io {
+            path: compressed,
             source,
         }),
     }
@@ -56,10 +180,14 @@ fn read_file(path: &Path) -> Result<Vec<u8>, ArchiveError> {
 ///
 /// Returns the parsed lines in file order and the byte offset just past the last complete
 /// newline-terminated line that parsed successfully. A file that does not exist is an empty log.
-/// A parse failure in the file's last complete line is ignored as a crash mid-append; anywhere
-/// earlier it is [`ArchiveError::Corrupt`] with the one-based line number.
-fn parse_file(path: &Path) -> Result<(Vec<StoredLine>, u64), ArchiveError> {
-    let bytes = read_file(path)?;
+/// With `strict` false, a parse failure in the file's last complete line is ignored as a crash
+/// mid-append; with `strict` true every complete line must parse. Anywhere earlier a parse
+/// failure is [`ArchiveError::Corrupt`] with the one-based line number.
+fn parse_bytes(
+    path: &Path,
+    bytes: &[u8],
+    strict: bool,
+) -> Result<(Vec<StoredLine>, u64), ArchiveError> {
     let last_newline = bytes.iter().rposition(|&byte| byte == b'\n');
     let mut lines = Vec::new();
     let mut valid_end = 0u64;
@@ -81,7 +209,7 @@ fn parse_file(path: &Path) -> Result<(Vec<StoredLine>, u64), ArchiveError> {
             }
             // A parse failure in the last complete line is a crash mid-append; ignore it like
             // any other torn tail. Anywhere earlier it is corruption.
-            Err(_) if is_last_complete => {}
+            Err(_) if !strict && is_last_complete => {}
             Err(source) => {
                 return Err(ArchiveError::Corrupt {
                     path: path.to_owned(),
@@ -159,7 +287,31 @@ fn validate_lines(path: &Path, lines: &[StoredLine]) -> Result<(), ArchiveError>
 
 /// Loads the whole log for Transcript assembly, validating its structure.
 pub(crate) fn load(path: &Path) -> Result<LoadedLog, ArchiveError> {
-    let (lines, _) = parse_file(path)?;
+    let bytes = read_file(path)?;
+    load_bytes(path, &bytes, false)
+}
+
+/// Loads a log's entries strictly for a whole-archive scan such as blob garbage collection.
+///
+/// `path` may be either a plaintext log path or a compressed `.jsonl.zst` path. Compressed
+/// files are decoded directly. Every complete line must parse, and the log's structure is
+/// validated, so corruption is reported rather than tolerated.
+pub(crate) fn load_for_scan(path: &Path) -> Result<LoadedLog, ArchiveError> {
+    let bytes = if is_compressed_path(path) {
+        let encoded = fs::read(path).map_err(|source| ArchiveError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        decode_zstd(path, &encoded)?
+    } else {
+        read_file(path)?
+    };
+    load_bytes(path, &bytes, true)
+}
+
+/// Parses and validates log bytes, then splits Runs and Entries in file order.
+fn load_bytes(path: &Path, bytes: &[u8], strict: bool) -> Result<LoadedLog, ArchiveError> {
+    let (lines, _) = parse_bytes(path, bytes, strict)?;
     validate_lines(path, &lines)?;
     let mut runs = Vec::new();
     let mut entries = Vec::new();
@@ -409,12 +561,97 @@ fn assemble(head: &[u8], tail: &[u8]) -> Vec<u8> {
     text
 }
 
-/// Reads the log's complete lines newest-first, in [`READ_CHUNK`] chunks from the end.
-///
-/// The walk stops as soon as `visit` returns `false`. Bytes after the file's last newline (a
-/// torn tail) are never delivered, and a missing file delivers nothing. Lines that straddle
-/// chunk boundaries are assembled before delivery.
-fn for_each_tail_line(
+/// The byte source a log read walks: the plaintext file, or its decoded compressed sibling.
+enum LogSource {
+    /// The plaintext log exists and is read from disk in chunks.
+    File {
+        /// Path of the plaintext log.
+        path: PathBuf,
+    },
+    /// Only the compressed `.jsonl.zst` log exists; its decoded bytes are held in memory.
+    Memory {
+        /// Decoded plaintext bytes.
+        bytes: Vec<u8>,
+    },
+    /// Neither the plaintext nor the compressed log exists.
+    Missing,
+}
+
+impl LogSource {
+    /// Opens a log for reading, preferring the plaintext file and decoding `.jsonl.zst` only
+    /// when the plaintext log is absent.
+    fn open(path: &Path) -> Result<Self, ArchiveError> {
+        match fs::File::open(path) {
+            Ok(_) => {
+                return Ok(Self::File {
+                    path: path.to_owned(),
+                });
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(ArchiveError::Io {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        }
+        let compressed = compressed_path(path);
+        match fs::read(&compressed) {
+            Ok(encoded) => Ok(Self::Memory {
+                bytes: decode_zstd(&compressed, &encoded)?,
+            }),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(Self::Missing),
+            Err(source) => Err(ArchiveError::Io {
+                path: compressed,
+                source,
+            }),
+        }
+    }
+
+    /// Reads the log's complete lines newest-first, in [`READ_CHUNK`] chunks from the end.
+    ///
+    /// The walk stops as soon as `visit` returns `false`. Bytes after the file's last newline (a
+    /// torn tail) are never delivered, and a missing file delivers nothing. Lines that straddle
+    /// chunk boundaries are assembled before delivery.
+    fn for_each_tail_line(
+        &self,
+        visit: &mut impl FnMut(u64, &[u8]) -> Result<bool, ArchiveError>,
+    ) -> Result<(), ArchiveError> {
+        match self {
+            Self::File { path } => for_each_file_tail_line(path, visit),
+            Self::Memory { bytes } => {
+                let mut walker = ReverseLines::new();
+                let mut pos = bytes.len();
+                while pos > 0 {
+                    let chunk_start = pos.saturating_sub(READ_CHUNK);
+                    if !walker.feed(chunk_start as u64, &bytes[chunk_start..pos], visit)? {
+                        return Ok(());
+                    }
+                    pos = chunk_start;
+                }
+                Ok(())
+            }
+            Self::Missing => Ok(()),
+        }
+    }
+
+    /// Counts the newline bytes before `start`.
+    fn count_newlines_before(&self, start: u64) -> Result<u64, ArchiveError> {
+        match self {
+            Self::File { path } => count_file_newlines_before(path, start),
+            Self::Memory { bytes } => {
+                let end = usize::try_from(start)
+                    .unwrap_or(usize::MAX)
+                    .min(bytes.len());
+                Ok(bytes[..end].iter().filter(|&&byte| byte == b'\n').count() as u64)
+            }
+            Self::Missing => Ok(0),
+        }
+    }
+}
+
+/// Reads a plaintext log's complete lines newest-first from the file in chunks.
+fn for_each_file_tail_line(
     path: &Path,
     visit: &mut impl FnMut(u64, &[u8]) -> Result<bool, ArchiveError>,
 ) -> Result<(), ArchiveError> {
@@ -469,21 +706,34 @@ pub(crate) fn walk_lines_backward<F>(path: &Path, visit: &mut F) -> Result<(), A
 where
     F: FnMut(u64, LogRecord) -> Result<bool, ArchiveError>,
 {
+    let source = LogSource::open(path)?;
+    walk_source_lines_backward(path, &source, visit)
+}
+
+/// Scans an opened log source backwards, parsing every complete line it visits.
+fn walk_source_lines_backward<F>(
+    path: &Path,
+    source: &LogSource,
+    visit: &mut F,
+) -> Result<(), ArchiveError>
+where
+    F: FnMut(u64, LogRecord) -> Result<bool, ArchiveError>,
+{
     let mut newest_line = true;
-    for_each_tail_line(path, &mut |start, bytes| {
+    source.for_each_tail_line(&mut |start, bytes| {
         let was_newest = newest_line;
         newest_line = false;
         let record = match serde_json::from_slice::<LogRecord>(bytes) {
             Ok(record) => record,
-            Err(source) => {
+            Err(parse_error) => {
                 if was_newest {
                     return Ok(true);
                 }
-                let line = count_newlines_before(path, start)? + 1;
+                let line = source.count_newlines_before(start)? + 1;
                 return Err(ArchiveError::Corrupt {
                     path: path.to_owned(),
                     line: line as usize,
-                    reason: source.to_string(),
+                    reason: parse_error.to_string(),
                 });
             }
         };
@@ -495,7 +745,7 @@ where
 ///
 /// Only used on error paths of the backwards scan, where a line's one-based number cannot be
 /// derived from the tail chunks alone.
-fn count_newlines_before(path: &Path, start: u64) -> Result<u64, ArchiveError> {
+fn count_file_newlines_before(path: &Path, start: u64) -> Result<u64, ArchiveError> {
     let mut file = fs::File::open(path).map_err(|source| ArchiveError::Io {
         path: path.to_owned(),
         source,
@@ -544,13 +794,13 @@ struct TailState {
 /// the first Entry fixes `last_sequence`. Unparsable lines are skipped while nothing valid has
 /// been seen (they are crash debris at the file's end, truncated by the append); below valid
 /// history the scan stops, because sequences across unseen debris cannot be trusted.
-fn tail_state(path: &Path) -> Result<TailState, ArchiveError> {
+fn tail_state_in(source: &LogSource) -> Result<TailState, ArchiveError> {
     let mut state = TailState {
         valid_end: 0,
         last_sequence: None,
     };
     let mut newest_line = true;
-    for_each_tail_line(path, &mut |start, bytes| {
+    source.for_each_tail_line(&mut |start, bytes| {
         let was_newest = newest_line;
         newest_line = false;
         match serde_json::from_slice::<LogRecord>(bytes) {
@@ -588,11 +838,11 @@ fn tail_state(path: &Path) -> Result<TailState, ArchiveError> {
 /// found; the exact-line comparison on the found record keeps that safe. Returns the line's
 /// start offset, its exact bytes and its parsed record when found.
 fn find_stored_entry(
-    path: &Path,
+    source: &LogSource,
     sequence: u64,
 ) -> Result<Option<(u64, Vec<u8>, LogRecord)>, ArchiveError> {
     let mut found = None;
-    for_each_tail_line(path, &mut |start, bytes| {
+    source.for_each_tail_line(&mut |start, bytes| {
         match serde_json::from_slice::<LogRecord>(bytes) {
             Ok(record) if matches!(record, LogRecord::Entry { .. }) => {
                 let LogRecord::Entry { entry } = &record else {
@@ -636,7 +886,13 @@ pub(crate) fn append_entry(
     sequence: u64,
     line: &str,
 ) -> Result<(), ArchiveError> {
-    let tail = tail_state(path)?;
+    rehydrate_if_compressed(path)?;
+    // After rehydration only the plaintext file (or nothing) remains; the plaintext tail scan
+    // keeps the fresh-append path O(1) in the length of the log.
+    let source = LogSource::File {
+        path: path.to_owned(),
+    };
+    let tail = tail_state_in(&source)?;
     let expected = tail.last_sequence.map_or(0, |last| last + 1);
     if sequence > expected {
         // Ahead of the next position: a gap, always out of order.
@@ -649,7 +905,7 @@ pub(crate) fn append_entry(
     if sequence < expected {
         // An existing sequence can only be an idempotent replay (same record) or a conflict;
         // find the record already stored at that sequence, usually near the tail.
-        let Some((start, stored, record)) = find_stored_entry(path, sequence)? else {
+        let Some((start, stored, record)) = find_stored_entry(&source, sequence)? else {
             // No record holds that sequence; it is below the log's next position and stale.
             return Err(ArchiveError::SequenceOutOfOrder {
                 path: path.to_owned(),
@@ -660,7 +916,7 @@ pub(crate) fn append_entry(
         return if same_record(&record, &stored, line) {
             Ok(())
         } else {
-            let number = count_newlines_before(path, start)? as usize + 1;
+            let number = source.count_newlines_before(start)? as usize + 1;
             let reason = if matches!(&record, LogRecord::Entry { entry } if entry.meta().id() == id)
             {
                 format!("entry `{id}` already exists with different content")
@@ -683,6 +939,7 @@ pub(crate) fn append_entry(
 ///
 /// Runs are recorded rarely, so their duplicate check may scan the whole log for the Run's id.
 pub(crate) fn append_run(path: &Path, id: &RunId, line: &str) -> Result<(), ArchiveError> {
+    rehydrate_if_compressed(path)?;
     let bytes = read_file(path)?;
     if let Some((number, stored, record)) = first_candidate(
         &bytes,
@@ -699,7 +956,10 @@ pub(crate) fn append_run(path: &Path, id: &RunId, line: &str) -> Result<(), Arch
             })
         };
     }
-    let tail = tail_state(path)?;
+    let source = LogSource::File {
+        path: path.to_owned(),
+    };
+    let tail = tail_state_in(&source)?;
     write_line(path, tail.valid_end, line)
 }
 
@@ -755,8 +1015,9 @@ fn write_line(path: &Path, valid_end: u64, line: &str) -> Result<(), ArchiveErro
 /// are validated to have contiguous sequences in file order, so a gap or a repeated sequence
 /// among them is [`ArchiveError::Corrupt`] naming the offending entry's line.
 pub(crate) fn entries_from(path: &Path, from_seq: u64) -> Result<Vec<Entry>, ArchiveError> {
+    let source = LogSource::open(path)?;
     let mut collected: Vec<(u64, Entry)> = Vec::new();
-    walk_lines_backward(path, &mut |start, record| match record {
+    walk_source_lines_backward(path, &source, &mut |start, record| match record {
         LogRecord::Entry { entry } => {
             if entry.meta().sequence() < from_seq {
                 Ok(false)
@@ -773,7 +1034,7 @@ pub(crate) fn entries_from(path: &Path, from_seq: u64) -> Result<Vec<Entry>, Arc
         let expected = window[0].1.meta().sequence() + 1;
         let actual = window[1].1.meta().sequence();
         if actual != expected {
-            let line = count_newlines_before(path, window[1].0)? + 1;
+            let line = source.count_newlines_before(window[1].0)? + 1;
             return Err(ArchiveError::Corrupt {
                 path: path.to_owned(),
                 line: line as usize,

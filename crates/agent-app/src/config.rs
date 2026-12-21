@@ -537,9 +537,8 @@ impl Default for LimitsConfig {
 /// One scheduled input (`[[schedule]]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleConfig {
-    /// Cron expression. Only the shape is validated for now: exactly five
-    /// whitespace-separated fields, each containing only digits and the
-    /// characters `* / , -`. Real scheduling is implemented later.
+    /// Cron expression. The configuration layer validates the five-field shape;
+    /// the runtime parses the full expression and schedules delivery.
     pub every: String,
     /// Agent that receives the input.
     pub to: String,

@@ -8,15 +8,20 @@ use std::path::Path;
 
 use agent_plugin::{PromptSection, PromptSlot};
 
-use crate::config::{RuntimeConfig, describe_shell};
+use crate::config::{AgentProfile, RuntimeConfig, describe_shell};
 
 /// Builds the system prompt for a Conversation.
 ///
 /// Plugin sections are placed in [`PromptSlot`] order: `Preamble` first, then `Instructions`,
-/// then the runtime's environment facts, then any plugin `Environment` sections. The runtime's
+/// then the runtime's environment facts, then any plugin `Environment` sections. The profile's
 /// own `instructions` text, when present and not blank, leads the `Instructions` slot before the
 /// plugin sections. Empty sections are skipped and blocks are separated by a blank line.
-pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSection]) -> String {
+pub fn system_prompt(
+    config: &RuntimeConfig,
+    profile: &AgentProfile,
+    root: &Path,
+    sections: &[PromptSection],
+) -> String {
     let mut blocks: Vec<String> = Vec::new();
     for slot in [
         PromptSlot::Preamble,
@@ -25,7 +30,7 @@ pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSect
     ] {
         let mut texts = Vec::new();
         if slot == PromptSlot::Instructions
-            && let Some(instructions) = config.instructions.as_deref()
+            && let Some(instructions) = profile.instructions.as_deref()
         {
             let text = instructions.trim();
             if !text.is_empty() {
@@ -40,7 +45,7 @@ pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSect
                 .filter(|text| !text.is_empty()),
         );
         if slot == PromptSlot::Environment {
-            blocks.push(environment_block(config, root));
+            blocks.push(environment_block(config, profile, root));
         }
         if !texts.is_empty() {
             blocks.push(texts.join("\n\n"));
@@ -49,8 +54,8 @@ pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSect
     blocks.join("\n\n")
 }
 
-/// Renders the runtime's factual environment block.
-fn environment_block(config: &RuntimeConfig, root: &Path) -> String {
+/// Renders the runtime's factual environment block for one profile.
+fn environment_block(config: &RuntimeConfig, profile: &AgentProfile, root: &Path) -> String {
     format!(
         "Environment:\n\
          - Operating system: {os}\n\
@@ -65,9 +70,9 @@ fn environment_block(config: &RuntimeConfig, root: &Path) -> String {
         os = std::env::consts::OS,
         shell = describe_shell(&config.shell),
         root = root.display(),
-        max_steps = config.max_steps,
-        max_children = config.max_children,
-        max_hand_seconds = config.max_hand_seconds,
+        max_steps = profile.max_steps,
+        max_children = profile.max_children,
+        max_hand_seconds = profile.max_hand_seconds,
         max_hand_calls = config.max_hand_calls_per_step,
     )
 }
@@ -76,6 +81,11 @@ fn environment_block(config: &RuntimeConfig, root: &Path) -> String {
 mod tests {
     use super::*;
     use agent_hand::ShellChoice;
+    use std::path::PathBuf;
+
+    fn default_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSection]) -> String {
+        system_prompt(config, &config.default_profile(), root, sections)
+    }
 
     #[test]
     fn prompt_states_the_environment_facts() {
@@ -85,7 +95,7 @@ mod tests {
         config.max_hand_seconds = 45;
         config.max_hand_calls_per_step = 4;
         config.shell = ShellChoice::Bash;
-        let prompt = system_prompt(&config, Path::new("/work/space"), &[]);
+        let prompt = default_prompt(&config, Path::new("/work/space"), &[]);
 
         assert!(prompt.contains(&format!("Operating system: {}", std::env::consts::OS)));
         assert!(prompt.contains("Shell: bash"));
@@ -102,7 +112,7 @@ mod tests {
     #[test]
     fn prompt_does_not_contain_behavioural_nudges_or_tool_lists() {
         let config = RuntimeConfig::new("archive", "root").expect("config");
-        let prompt = system_prompt(&config, Path::new("."), &[]);
+        let prompt = default_prompt(&config, Path::new("."), &[]);
         let lowercase = prompt.to_ascii_lowercase();
         for forbidden in [
             "plan first",
@@ -135,7 +145,7 @@ mod tests {
             PromptSection::new(PromptSlot::Preamble, "PLUGIN-PRE"),
             PromptSection::new(PromptSlot::Instructions, "  "),
         ];
-        let prompt = system_prompt(&config, Path::new("."), &sections);
+        let prompt = default_prompt(&config, Path::new("."), &sections);
         let preamble = prompt.find("PLUGIN-PRE").expect("preamble present");
         let instructions = prompt.find("PLUGIN-INS").expect("instructions present");
         let environment_facts = prompt.find("Environment:").expect("environment present");
@@ -153,7 +163,7 @@ mod tests {
             PromptSection::new(PromptSlot::Instructions, "PLUGIN-INS"),
             PromptSection::new(PromptSlot::Preamble, "PLUGIN-PRE"),
         ];
-        let prompt = system_prompt(&config, Path::new("."), &sections);
+        let prompt = default_prompt(&config, Path::new("."), &sections);
         let preamble = prompt.find("PLUGIN-PRE").expect("preamble present");
         let own = prompt
             .find("AGENT-INSTRUCTIONS")
@@ -174,9 +184,44 @@ mod tests {
     #[test]
     fn blank_runtime_instructions_are_skipped() {
         let mut config = RuntimeConfig::new("archive", "root").expect("config");
-        let without = system_prompt(&config, Path::new("."), &[]);
+        let without = default_prompt(&config, Path::new("."), &[]);
         config.instructions = Some("   \n\t ".to_owned());
-        let with_blank = system_prompt(&config, Path::new("."), &[]);
+        let with_blank = default_prompt(&config, Path::new("."), &[]);
         assert_eq!(without, with_blank);
+    }
+
+    #[test]
+    fn named_agent_profile_supplies_its_own_instructions_and_limits() {
+        let mut config = RuntimeConfig::new("archive", "root").expect("config");
+        config.max_steps = 200;
+        config.named_agents.insert(
+            "chief".to_owned(),
+            AgentProfile {
+                model: "main".to_owned(),
+                instructions: Some("CHIEF-INSTRUCTIONS".to_owned()),
+                root: PathBuf::from("work"),
+                max_children: 16,
+                max_steps: 50,
+                max_hand_seconds: 120,
+                hand_timeout_answer: crate::config::TimeoutAnswer::Reject,
+                send_images: true,
+            },
+        );
+        let profile = config.agent_profile("chief");
+        let prompt = system_prompt(&config, &profile, Path::new("work"), &[]);
+        assert!(prompt.contains("CHIEF-INSTRUCTIONS"));
+        assert!(prompt.contains("at most 50 steps per run"));
+        assert!(prompt.contains("16 children per conversation"));
+        assert!(prompt.contains("120 seconds per hand call"));
+
+        let child = config.agent_profile("chief/scout");
+        let child_prompt = system_prompt(&config, &child, Path::new("work"), &[]);
+        assert!(child_prompt.contains("CHIEF-INSTRUCTIONS"));
+        assert!(child_prompt.contains("at most 50 steps per run"));
+
+        let other = config.agent_profile("me");
+        let other_prompt = system_prompt(&config, &other, Path::new("."), &[]);
+        assert!(!other_prompt.contains("CHIEF-INSTRUCTIONS"));
+        assert!(other_prompt.contains("at most 200 steps per run"));
     }
 }

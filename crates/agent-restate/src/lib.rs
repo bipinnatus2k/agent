@@ -88,6 +88,7 @@ mod hooks;
 mod permissions;
 mod prompt;
 mod protocol;
+mod schedule;
 mod state;
 
 use std::sync::Arc;
@@ -95,7 +96,7 @@ use std::sync::Arc;
 use restate_sdk::prelude::Endpoint;
 
 pub use asks::{Asks, AsksClient, AsksIngressClient};
-pub use config::{ModelConfig, RuntimeConfig, TimeoutAnswer, describe_shell};
+pub use config::{AgentProfile, ModelConfig, RuntimeConfig, TimeoutAnswer, describe_shell};
 pub use conversation::{Conversation, ConversationClient, ConversationIngressClient};
 pub use deps::{Deps, FixedModelProvider, GenaiModelProvider, ModelProvider};
 pub use hand_worker::{HandWorker, HandWorkerClient, HandWorkerIngressClient};
@@ -104,6 +105,7 @@ pub use protocol::{
     AskRecord, AskResolution, InitRequest, PageReply, PageRequest, PendingAttentionInfo,
     StatusReply, StopAck, SubmitAck, SubmitInput, ToolRunRequest,
 };
+pub use schedule::{CronError, CronSchedule, ScheduledInput, next_due};
 
 /// Builds the Restate endpoint binding the `Conversation` object, the `HandWorker` service and
 /// the global `Asks` object, all sharing `deps`.

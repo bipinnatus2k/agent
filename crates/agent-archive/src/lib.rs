@@ -5,11 +5,15 @@
 //! * A Conversation's full **Transcript** lives here, outside Restate. Restate keeps only bounded
 //!   working state and calls this crate for durable reads and writes.
 //! * The Transcript is **append-only**: Entries and Runs are appended and never edited or deleted.
-//!   Retention is forever by default; this crate has no deletion API.
+//!   Retention is forever by default; [`Archive::maintain`] can compress idle logs, delete logs
+//!   past an explicitly configured retention period, and garbage-collect unreferenced blobs.
 //! * Each Conversation has **one JSONL log** under `conversations/`. Entries are written once and
 //!   read sequentially or from the tail, so one JSON record per line is the natural format. A
 //!   [`Run`](agent_core::Run) and an [`Entry`](agent_core::Entry) are stored through their
 //!   `agent-core` serde representation inside a small envelope that distinguishes the two.
+//! * Idle logs may be compressed with zstd to `x<encoded-conversation-id>.jsonl.zst`. Reads treat
+//!   a compressed-only log as its decoded plaintext; an append first rehydrates it to a
+//!   plaintext log.
 //! * Large payloads never go inside the Transcript. A large tool output or an image is carried by
 //!   an [`OutputRef`](agent_core::OutputRef) (inside [`ToolOutput::External`](agent_core::ToolOutput)
 //!   or [`ImageRef`](agent_core::ImageRef)), while the bytes live under `blobs/` keyed by that
@@ -21,6 +25,7 @@
 //! <root>/
 //!   conversations/
 //!     x<encoded-conversation-id>.jsonl
+//!     x<encoded-conversation-id>.jsonl.zst
 //!   blobs/
 //!     x<encoded-output-ref>.blob
 //! ```
@@ -59,8 +64,10 @@
 mod archive;
 mod error;
 mod log;
+mod maintenance;
 mod naming;
 mod record;
 
 pub use archive::Archive;
 pub use error::ArchiveError;
+pub use maintenance::MaintenanceReport;
