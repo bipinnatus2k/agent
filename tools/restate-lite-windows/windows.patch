@@ -1,5 +1,17 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 0da19de54..79385c82d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -236,7 +236,6 @@ reqwest = { version = "0.13.5", default-features = false, features = [
+ rlimit = { version = "0.11.0" }
+ rocksdb = { version = "0.55.0", package = "rust-rocksdb", features = [
+     "multi-threaded-cf",
+-    "jemalloc",
+ ], git = "https://github.com/restatedev/rust-rocksdb", rev = "30e863576e064900c5d9bb043db5b8bb5dc0011c" }
+ rstest = "0.27.0"
+ rustls = { version = "0.23.35", default-features = false, features = ["ring", "prefer-post-quantum"] }
 diff --git a/crates/admin/Cargo.toml b/crates/admin/Cargo.toml
-index f34058b..fd09dfb 100644
+index f34058be6..fd09dfb81 100644
 --- a/crates/admin/Cargo.toml
 +++ b/crates/admin/Cargo.toml
 @@ -8,11 +8,9 @@ license.workspace = true
@@ -24,7 +36,7 @@ index f34058b..fd09dfb 100644
  ahash = { workspace = true }
  anyhow = { workspace = true }
 diff --git a/crates/core/src/network/grpc/connector.rs b/crates/core/src/network/grpc/connector.rs
-index b45d426..3e72b52 100644
+index b45d426e2..3e72b52de 100644
 --- a/crates/core/src/network/grpc/connector.rs
 +++ b/crates/core/src/network/grpc/connector.rs
 @@ -12,6 +12,7 @@ use futures::Stream;
@@ -75,7 +87,7 @@ index b45d426..3e72b52 100644
              connect_tonic_endpoint(endpoint, &uri, DNSResolution::Gai, tls_config)
          }
 diff --git a/crates/core/src/network/net_util.rs b/crates/core/src/network/net_util.rs
-index 22ec60f..6424f9c 100644
+index 22ec60f97..6424f9cce 100644
 --- a/crates/core/src/network/net_util.rs
 +++ b/crates/core/src/network/net_util.rs
 @@ -22,7 +22,10 @@ use hyper_util::rt::TokioIo;
@@ -135,7 +147,7 @@ index 22ec60f..6424f9c 100644
              connect_tonic_endpoint(endpoint, &uri, dns_resolution, tls_config)
          }
 diff --git a/crates/ingress-kafka/Cargo.toml b/crates/ingress-kafka/Cargo.toml
-index ba2c0d3..9aa7f33 100644
+index ba2c0d3f2..9aa7f3398 100644
 --- a/crates/ingress-kafka/Cargo.toml
 +++ b/crates/ingress-kafka/Cargo.toml
 @@ -41,7 +41,7 @@ parking_lot = { workspace = true }
@@ -147,8 +159,22 @@ index ba2c0d3..9aa7f33 100644
  thiserror = { workspace = true }
  tokio = { workspace = true, features = ["sync", "rt", "net", "time"] }
  tracing = { workspace = true }
+diff --git a/crates/rocksdb/Cargo.toml b/crates/rocksdb/Cargo.toml
+index a5e003290..32acab414 100644
+--- a/crates/rocksdb/Cargo.toml
++++ b/crates/rocksdb/Cargo.toml
+@@ -46,6 +46,9 @@ tokio-util = { workspace = true, features = ["rt"] }
+ tracing = { workspace = true }
+ 
+ [target.'cfg(not(target_env = "msvc"))'.dependencies]
++# On Unix, build RocksDB with jemalloc so its jemalloc no-dump allocator is available (db_env.rs);
++# on Windows/MSVC the feature stays off because tikv-jemalloc-sys does not build there.
++rocksdb = { workspace = true, features = ["jemalloc"] }
+ # rocksdb = { workspace = true } brings this in implicitly, but we want to ensure it uses the workspace features
+ tikv-jemalloc-sys = { workspace = true }
+ 
 diff --git a/crates/service-protocol-v4/build.rs b/crates/service-protocol-v4/build.rs
-index bc12124..6b28fe7 100644
+index bc1212455..6b28fe7ab 100644
 --- a/crates/service-protocol-v4/build.rs
 +++ b/crates/service-protocol-v4/build.rs
 @@ -28,14 +28,10 @@ fn main() -> std::io::Result<()> {
@@ -170,7 +196,7 @@ index bc12124..6b28fe7 100644
  
      let mut parsed_content: serde_json::Value = serde_json::from_reader(
 diff --git a/crates/types/build.rs b/crates/types/build.rs
-index fd68aec..4b96e0d 100644
+index fd68aecc5..4b96e0d32 100644
 --- a/crates/types/build.rs
 +++ b/crates/types/build.rs
 @@ -48,11 +48,9 @@ fn main() -> std::io::Result<()> {
@@ -188,7 +214,7 @@ index fd68aec..4b96e0d 100644
  
      // Common proto types for internal use
 diff --git a/crates/types/src/cluster_marker.rs b/crates/types/src/cluster_marker.rs
-index b6fd513..c575695 100644
+index b6fd51331..c575695f6 100644
 --- a/crates/types/src/cluster_marker.rs
 +++ b/crates/types/src/cluster_marker.rs
 @@ -308,13 +308,19 @@ fn write_new_cluster_marker(
@@ -219,7 +245,7 @@ index b6fd513..c575695 100644
  }
  
 diff --git a/crates/types/src/net/listener.rs b/crates/types/src/net/listener.rs
-index 8a493fe..2ca4050 100644
+index 8a493fe46..2ca4050b9 100644
 --- a/crates/types/src/net/listener.rs
 +++ b/crates/types/src/net/listener.rs
 @@ -14,11 +14,16 @@ use std::net::SocketAddr;
@@ -434,7 +460,7 @@ index 8a493fe..2ca4050 100644
  
  // With TypeIds as keys, there's no need to hash them. They are already hashes
 diff --git a/crates/types/src/net/selection.rs b/crates/types/src/net/selection.rs
-index 2abe770..4c03919 100644
+index 2abe77003..4c03919ac 100644
 --- a/crates/types/src/net/selection.rs
 +++ b/crates/types/src/net/selection.rs
 @@ -18,6 +18,7 @@
@@ -465,7 +491,7 @@ index 2abe770..4c03919 100644
              TlsMode::Off => !peer.is_tls(),
              TlsMode::Allow | TlsMode::Prefer => true,
 diff --git a/lite/src/lib.rs b/lite/src/lib.rs
-index c6f25c2..66d7903 100644
+index c6f25c29d..66d7903d8 100644
 --- a/lite/src/lib.rs
 +++ b/lite/src/lib.rs
 @@ -160,8 +160,10 @@ impl Restate {

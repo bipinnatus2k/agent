@@ -10,8 +10,15 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-# Pinned to the fork that carries tools/restate-lite-windows/windows.patch. After the first build
-# replaces this branch with `rev = "<commit>"` (or commit embed-server/Cargo.lock) to pin it.
-restate-lite = { git = "https://github.com/bipinnatus2k/restate", branch = "windows-lite" }
+# Pinned to the fork that carries tools/restate-lite-windows/windows.patch. Commit the generated
+# embed-server/Cargo.lock (or replace `branch` with `rev = "<commit>"`) to pin the fork commit.
+restate-lite = { git = "https://github.com/bipinnatus2k/restate-windows-lite.git", branch = "windows-lite" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# On Windows the embed server uses mimalloc as its global allocator (src/main.rs). The crate builds
+# mimalloc as a static library; the `override` feature makes it also define the CRT allocation
+# functions, which works because the embed server links the CRT statically (`+crt-static` in
+# .cargo/config.toml). That is what makes RocksDB's C/C++ allocations use mimalloc too.
+[target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1", features = ["override"] }

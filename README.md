@@ -62,9 +62,12 @@ cargo fmt --all -- --check  # formatting check (drop "-- --check" to format)
 Integration tests need a Restate server. Two ways to provide one:
 
 - **Docker (CI):** `restate-sdk-testcontainers` starts a real Restate server in a container. On a machine without Docker the tests are skipped cleanly — the tests are gated behind the `restate-integration` cargo feature, which plain `cargo test` does not enable. CI runs them on Ubuntu only (GitHub's Windows runners have no Docker).
-- **Embedded server on Windows (local):** Restate's server crates are Unix-only upstream, so `tools/restate-lite-windows/` carries a patch for a Restate fork that makes the embeddable `restate-lite` build on Windows, plus a standalone `embed-server` crate that depends on that fork through Cargo. Build it with `cargo build --manifest-path tools/restate-lite-windows/embed-server/Cargo.toml`, then point `AGENT_RESTATE_EMBED_SERVER` at the binary and the same integration tests run against the embedded server instead of Docker:
+- **Embedded server on Windows (local):** Restate's server crates are Unix-only upstream, so `tools/restate-lite-windows/` carries a patch for a Restate fork that makes the embeddable `restate-lite` build on Windows, plus a standalone `embed-server` crate that depends on that fork through Cargo. Build it from the `embed-server` directory (Cargo only reads `.cargo/config.toml` from the working directory upward), then point `AGENT_RESTATE_EMBED_SERVER` at the binary and the same integration tests run against the embedded server instead of Docker:
 
   ```sh
+  cd tools/restate-lite-windows/embed-server
+  cargo build
+  cd ../../..
   AGENT_RESTATE_EMBED_SERVER='<path to agent-embed-server.exe>' cargo test -p agent-restate --features restate-integration
   ```
 

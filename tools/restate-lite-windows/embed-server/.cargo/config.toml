@@ -1,0 +1,23 @@
+# Restate's crates use tokio's unstable `tokio::task::Builder` (in restate-core,
+# restate-service-client and restate-tracing-instrumentation), which only exists when tokio is
+# compiled with `--cfg tokio_unstable`. Restate's own `.cargo/config.toml` sets it, but Cargo does
+# not apply a dependency's config to the build of its crates, so the embed-server sets it for its
+# whole dependency graph.
+#
+# On Windows the crate also links the C runtime statically (`+crt-static`) and uses mimalloc as the
+# process-wide allocator (see Cargo.toml and src/main.rs). mimalloc's static override of the CRT
+# allocation functions is only enabled when the CRT is linked statically (MSVC's `/MT`), and the
+# `libmimalloc-sys` crate does not define `MI_MALLOC_OVERRIDE` on Windows, so we pass the define
+# through `CXXFLAGS`, which `cc` forwards to the MSVC compiler. This is what routes RocksDB's C/C++
+# allocations (new/delete, malloc/free, aligned allocations) through mimalloc as well.
+#
+# Cargo reads this file only when invoked from this directory:
+#   cd tools/restate-lite-windows/embed-server && cargo build
+[build]
+rustflags = ["--cfg", "tokio_unstable"]
+
+[target.'cfg(windows)']
+rustflags = ["--cfg", "tokio_unstable", "-C", "target-feature=+crt-static"]
+
+[env]
+CXXFLAGS = { value = "-DMI_MALLOC_OVERRIDE", force = true }

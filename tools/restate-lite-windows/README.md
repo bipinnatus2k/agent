@@ -6,7 +6,8 @@ source imports `tokio::net::UnixListener`/`UnixStream` unconditionally. To run t
 server on Windows the standard way — a Cargo git dependency on a fork — this directory contains:
 
 - `windows.patch`: the source changes that make `restate-lite` build and run on Windows. It applies
-  to Restate `v1.8.2`.
+  to Restate `v1.8.2`; the fork branch `windows-lite` at
+  `https://github.com/bipinnatus2k/restate-windows-lite` carries the same changes.
 - `embed-server/`: a tiny standalone crate (`agent-embed-server`) that depends on `restate-lite` from
   the fork and serves the embedded server `agent-restate`'s integration tests spawn.
 
@@ -16,8 +17,9 @@ The fork only has to exist in your own GitHub account; the branch name below (`w
 `embed-server/Cargo.toml` expects.
 
 ```sh
-# Fork restatedev/restate on GitHub to https://github.com/bipinnatus2k/restate first, then:
-git clone https://github.com/bipinnatus2k/restate.git restate
+# Fork restatedev/restate on GitHub to https://github.com/bipinnatus2k/restate-windows-lite first,
+# then:
+git clone https://github.com/bipinnatus2k/restate-windows-lite.git restate
 cd restate
 git remote add upstream https://github.com/restatedev/restate.git
 git fetch upstream --tags
@@ -43,15 +45,29 @@ Prerequisites: Rust 1.100 or newer (Restate's MSRV is 1.100.0), MSVC build tools
 LLVM `bin` directory, or have `libclang.dll` on `PATH`).
 
 ```sh
-cargo build --manifest-path tools/restate-lite-windows/embed-server/Cargo.toml
+cd tools/restate-lite-windows/embed-server
+cargo build
 ```
 
-The first build compiles RocksDB and the rest of the Restate dependency tree and takes several
-minutes. The binary is
-`tools/restate-lite-windows/embed-server/target/debug/agent-embed-server.exe`.
+Run it from the `embed-server` directory: Cargo only reads `.cargo/config.toml` from the working
+directory upward, and `embed-server/.cargo/config.toml` sets `--cfg tokio_unstable`, which the
+Restate crates need (`tokio::task::Builder` is gated on it). Restate's own `.cargo/config.toml`
+does not apply when Restate is consumed as a dependency.
 
-For reproducibility, commit the generated `embed-server/Cargo.lock`, or replace
-`branch = "windows-lite"` in `embed-server/Cargo.toml` with `rev = "<commit>"`.
+On Windows the embed server also uses [mimalloc](https://github.com/microsoft/mimalloc) as the
+process-wide allocator. The `mimalloc` crate supplies the Rust global allocator, and because the
+binary links the MSVC C runtime statically (`+crt-static` in `.cargo/config.toml`), mimalloc's
+static override replaces the CRT's `malloc`/`free` and C++ `new`/`delete` as well. That is what
+makes RocksDB's native allocations use mimalloc. `libmimalloc-sys` does not define
+`MI_MALLOC_OVERRIDE` on Windows itself, so `.cargo/config.toml` passes
+`CXXFLAGS=-DMI_MALLOC_OVERRIDE` to the C/C++ compiler.
+
+The first build compiles RocksDB and the rest of the Restate dependency tree and takes several
+minutes. The binary is `tools/restate-lite-windows/embed-server/target/debug/agent-embed-server.exe`.
+
+The fork's commit is pinned through the committed `embed-server/Cargo.lock`; replace
+`branch = "windows-lite"` in `embed-server/Cargo.toml` with `rev = "<commit>"` to pin it in the
+manifest instead.
 
 ## 3. Run the integration tests
 
@@ -102,6 +118,10 @@ Build-feature changes:
   `serve-web-ui` default feature (the admin UI is not needed by the embedded server).
 - `crates/ingress-kafka/Cargo.toml`: build `rdkafka` without the `ssl-vendored` feature so OpenSSL
   does not have to be compiled from source on Windows. Kafka is not used by the embedded server.
+- `Cargo.toml`, `crates/rocksdb/Cargo.toml`: drop `jemalloc` from the workspace `rocksdb`
+  dependency's features and enable `rocksdb/jemalloc` only under
+  `cfg(not(target_env = "msvc"))`. `tikv-jemalloc-sys` cannot be built by Restate's vendored
+  configure script on MSVC; Unix keeps the jemalloc no-dump cache allocator.
 
 Notes on consuming the fork as a dependency:
 
@@ -110,8 +130,11 @@ Notes on consuming the fork as a dependency:
   only adds a performance fix for huge IN-lists), and `restate-workspace-hack` resolves to the
   empty crates.io package. This is what the Windows build has been tested with.
 - Restate's `.cargo/config.toml` (`--cfg tokio_unstable`, `--cfg uuid_unstable`,
-  `--cfg zerocopy_inline_always`) does not apply to a dependency's build either, and Restate's code
-  does not reference those cfgs; the build works without them.
+  `--cfg zerocopy_inline_always`) does not apply to a dependency's build. Of those, only
+  `tokio_unstable` is required by Restate's code (`tokio::task::Builder` in `restate-core`,
+  `restate-service-client` and `restate-tracing-instrumentation`); `embed-server/.cargo/config.toml`
+  sets it for the whole dependency graph. `uuid_unstable` and `zerocopy_inline_always` are
+  optimizations the build does not need.
 - The patch keeps Restate's license: the server stays under the Business Source License 1.1 (the
   Rust SDK is MIT). It is used here only for local testing.
 

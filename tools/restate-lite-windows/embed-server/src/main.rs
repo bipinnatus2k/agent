@@ -11,6 +11,13 @@ use std::io::{Read, Write};
 
 use restate_lite::{AddressKind, Options, Restate};
 
+// The process-wide allocator. On Windows the static CRT lets mimalloc's `override` definitions
+// replace the CRT's malloc/free and C++ new/delete, so RocksDB's native allocations use mimalloc
+// as well (see .cargo/config.toml).
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
