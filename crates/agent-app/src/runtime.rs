@@ -14,15 +14,20 @@
 //! * `shell.program` maps `auto`/`bash`/`powershell` onto `agent-hand`'s `ShellChoice`.
 //! * `agents.default.vision` maps onto the model request limit `send_images`: only `never` turns
 //!   images off.
+//! * `archive.large_output_bytes` maps onto the runtime's tool-output policy threshold.
+//! * `[ask] timeout` and `on_timeout` map onto the runtime's attention timeout and the answer
+//!   used when an `ask` tool Attention times out; `agents.default.hand_timeout_answer` maps onto
+//!   the answer used when an approval for a Hand tool call times out.
+//! * `agents.default.instructions` names a file; [`runtime_config`] stays pure and leaves the
+//!   text empty. The CLI reads the file with [`load_instructions`] and sets it on the returned
+//!   configuration.
 //! * `plugins` is left at the runtime default (`builtin`).
 //!
 //! # Settings not mapped yet
 //!
-//! The runtime configuration has no field for `ask.*`, `archive.retention`,
-//! `archive.large_output_bytes`, `archive.compress_after_days`, `[[schedule]]`, named
-//! `[agents.<name>]` sections, `agents.default.instructions` or
-//! `agents.default.hand_timeout_answer`. [`runtime_config`] ignores them; the CLI uses
-//! [`unmapped_settings`] to print a warning line for each non-default one when serving.
+//! The runtime configuration has no field for `archive.retention`, `archive.compress_after_days`,
+//! `[[schedule]]` or named `[agents.<name>]` sections. [`runtime_config`] ignores them; the CLI
+//! uses [`unmapped_settings`] to print a warning line for each non-default one when serving.
 //!
 //! # Pure helpers
 //!
@@ -35,9 +40,11 @@ use std::path::PathBuf;
 use agent_core::{AnswerValue, AttentionKind, Entry, EntryKind, PermissionRule, RuleSet, Verdict};
 use agent_hand::ShellChoice;
 use agent_model::Limits;
-use agent_restate::{AskRecord, ModelConfig as RuntimeModelConfig, RuntimeConfig};
+use agent_restate::{AskRecord, ModelConfig as RuntimeModelConfig, RuntimeConfig, TimeoutAnswer};
 
-use crate::config::{Config, ShellProgram, Verdict as ConfigVerdict, Vision};
+use crate::config::{
+    Config, ShellProgram, TimeoutAnswer as ConfigTimeoutAnswer, Verdict as ConfigVerdict, Vision,
+};
 
 /// Maximum number of characters of free text shown by [`format_entry`] and
 /// [`format_ask_record`].
@@ -111,6 +118,11 @@ pub fn runtime_config(cfg: &Config) -> anyhow::Result<RuntimeConfig> {
     runtime.shell = map_shell(cfg.shell.program);
     runtime.model_limits =
         Limits::new(None, None).with_send_images(cfg.agents.default.vision != Vision::Never);
+    runtime.large_output_bytes =
+        usize::try_from(cfg.archive.large_output_bytes).unwrap_or(usize::MAX);
+    runtime.ask_timeout = cfg.ask.timeout.duration();
+    runtime.ask_on_timeout = map_timeout_answer(cfg.ask.on_timeout);
+    runtime.hand_timeout_answer = map_timeout_answer(cfg.agents.default.hand_timeout_answer);
     runtime.max_children = cfg.agents.default.max_children as usize;
     runtime.max_steps = cfg.agents.default.max_steps;
     runtime.max_hand_seconds = cfg.agents.default.max_hand_seconds;
@@ -142,31 +154,12 @@ pub fn unmapped_settings(cfg: &Config) -> Vec<String> {
             "[agents.<name>] sections are not mapped to the runtime yet (ignored: {names})"
         ));
     }
-    if cfg.agents.default.instructions.is_some() {
-        warnings.push(
-            "agents.default.instructions is not mapped to the runtime yet (ignored)".to_owned(),
-        );
-    }
-    if cfg.agents.default.hand_timeout_answer != defaults.agents.default.hand_timeout_answer {
-        warnings.push(
-            "agents.default.hand_timeout_answer is not mapped to the runtime yet (ignored)"
-                .to_owned(),
-        );
-    }
-    if cfg.ask != defaults.ask {
-        warnings.push("[ask] is not mapped to the runtime yet (ignored)".to_owned());
-    }
     if !cfg.schedule.is_empty() {
         warnings
             .push("[[schedule]] entries are not mapped to the runtime yet (ignored)".to_owned());
     }
     if cfg.archive.retention != defaults.archive.retention {
         warnings.push("archive.retention is not mapped to the runtime yet (ignored)".to_owned());
-    }
-    if cfg.archive.large_output_bytes != defaults.archive.large_output_bytes {
-        warnings.push(
-            "archive.large_output_bytes is not mapped to the runtime yet (ignored)".to_owned(),
-        );
     }
     if cfg.archive.compress_after_days != defaults.archive.compress_after_days {
         warnings.push(
@@ -177,12 +170,34 @@ pub fn unmapped_settings(cfg: &Config) -> Vec<String> {
     warnings
 }
 
+/// Reads the instructions file named by `agents.default.instructions`, if one is configured.
+///
+/// A relative path is resolved against the current working directory. A missing or unreadable
+/// file is an error naming the path.
+pub fn load_instructions(cfg: &Config) -> anyhow::Result<Option<String>> {
+    let Some(path) = cfg.agents.default.instructions.as_deref() else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        anyhow::anyhow!("could not read the instructions file `{path}`: {error}")
+    })?;
+    Ok(Some(text))
+}
+
 /// Maps the configuration file's verdict onto `agent-core`'s verdict.
 fn map_verdict(verdict: ConfigVerdict) -> Verdict {
     match verdict {
         ConfigVerdict::Auto => Verdict::Auto,
         ConfigVerdict::Ask => Verdict::Ask,
         ConfigVerdict::Deny => Verdict::Deny,
+    }
+}
+
+/// Maps the configuration file's timeout answer onto the runtime's timeout answer.
+fn map_timeout_answer(answer: ConfigTimeoutAnswer) -> TimeoutAnswer {
+    match answer {
+        ConfigTimeoutAnswer::Reject => TimeoutAnswer::Reject,
+        ConfigTimeoutAnswer::Deny => TimeoutAnswer::Deny,
     }
 }
 
@@ -395,6 +410,7 @@ root = "work"
 max_children = 4
 max_steps = 50
 max_hand_seconds = 120
+hand_timeout_answer = "deny"
 vision = "never"
 
 [shell]
@@ -409,6 +425,11 @@ default = "deny"
 
 [archive]
 dir = "/var/archive"
+large_output_bytes = 4096
+
+[ask]
+timeout = "30m"
+on_timeout = "deny"
 
 [limits]
 max_hand_calls_per_step = 2
@@ -457,6 +478,15 @@ transient_retries = 0
         assert!(!runtime.model_limits.send_images());
         assert_eq!(runtime.model_limits.max_output_tokens(), None);
         assert_eq!(runtime.model_limits.temperature(), None);
+        assert_eq!(runtime.large_output_bytes, 4096);
+        assert_eq!(runtime.tool_output_policy().large_output_threshold(), 4096);
+        assert_eq!(runtime.instructions, None);
+        assert_eq!(
+            runtime.ask_timeout,
+            Some(std::time::Duration::from_secs(1800))
+        );
+        assert_eq!(runtime.ask_on_timeout, TimeoutAnswer::Deny);
+        assert_eq!(runtime.hand_timeout_answer, TimeoutAnswer::Deny);
         assert_eq!(runtime.max_children, 4);
         assert_eq!(runtime.max_steps, 50);
         assert_eq!(runtime.max_hand_seconds, 120);
@@ -485,6 +515,11 @@ transient_retries = 0
         assert_eq!(runtime.permissions.rules().len(), 3);
         assert_eq!(runtime.shell, ShellChoice::Auto);
         assert!(runtime.model_limits.send_images());
+        assert_eq!(runtime.large_output_bytes, 65_536);
+        assert_eq!(runtime.instructions, None);
+        assert_eq!(runtime.ask_timeout, None);
+        assert_eq!(runtime.ask_on_timeout, TimeoutAnswer::Reject);
+        assert_eq!(runtime.hand_timeout_answer, TimeoutAnswer::Reject);
         assert_eq!(runtime.max_children, 8);
         assert_eq!(runtime.max_steps, 200);
         assert_eq!(runtime.max_hand_seconds, 600);
@@ -584,11 +619,7 @@ message = "morning report"
         for needle in [
             "agents.<name>",
             "chief",
-            "agents.default.instructions",
-            "hand_timeout_answer",
-            "[ask]",
             "archive.retention",
-            "archive.large_output_bytes",
             "archive.compress_after_days",
             "[[schedule]]",
         ] {
@@ -597,7 +628,50 @@ message = "morning report"
                 "missing warning for {needle}: {joined}"
             );
         }
-        assert_eq!(warnings.len(), 8, "{joined}");
+        for mapped in [
+            "agents.default.instructions",
+            "hand_timeout_answer",
+            "[ask]",
+            "archive.large_output_bytes",
+        ] {
+            assert!(
+                !joined.contains(mapped),
+                "mapped setting {mapped} must not be warned about: {joined}"
+            );
+        }
+        assert_eq!(warnings.len(), 4, "{joined}");
+    }
+
+    #[test]
+    fn load_instructions_reads_the_configured_file_or_reports_its_path() {
+        let defaults = Config::from_toml("").expect("defaults");
+        assert_eq!(
+            load_instructions(&defaults).expect("no file configured"),
+            None
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("agent-app-instructions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("agent.md");
+        std::fs::write(&path, "Be brief.\n").expect("write instructions");
+        let config = parsed(&format!(
+            "[agents.default]\ninstructions = {:?}\n",
+            path.to_string_lossy().replace('\\', "/")
+        ));
+        assert_eq!(
+            load_instructions(&config).expect("instructions load"),
+            Some("Be brief.\n".to_owned())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let missing =
+            parsed("[agents.default]\ninstructions = \"/no/such/agent-instructions.md\"\n");
+        let error = load_instructions(&missing).expect_err("missing file must be an error");
+        assert!(
+            error.to_string().contains("/no/such/agent-instructions.md"),
+            "{error}"
+        );
     }
 
     #[test]

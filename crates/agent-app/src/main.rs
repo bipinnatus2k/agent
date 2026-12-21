@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use agent_app::config::Config;
 use agent_app::runtime::{
-    format_ask_record, format_entry, parse_answer, runtime_config, unmapped_settings,
+    format_ask_record, format_entry, load_instructions, parse_answer, runtime_config,
+    unmapped_settings,
 };
 use agent_archive::Archive;
 use agent_core::AttentionId;
@@ -222,7 +223,8 @@ async fn serve(config_path: &Path, listen: &str) -> anyhow::Result<()> {
     for warning in unmapped_settings(&cfg) {
         eprintln!("warning: {warning}");
     }
-    let runtime = runtime_config(&cfg)?;
+    let mut runtime = runtime_config(&cfg)?;
+    runtime.instructions = load_instructions(&cfg)?;
     let archive_dir = runtime.archive_dir.clone();
     let archive = Archive::open(archive_dir.clone())
         .with_context(|| format!("could not open the archive at {}", archive_dir.display()))?;

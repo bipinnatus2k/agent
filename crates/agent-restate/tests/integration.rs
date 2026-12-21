@@ -844,3 +844,139 @@ async fn compaction_replaces_the_window_with_a_checkpoint() {
     assert!(context_text.contains("summary of X"));
     assert!(!context_text.contains("remember X"));
 }
+
+#[tokio::test]
+async fn an_attention_times_out_and_records_the_configured_answer() {
+    let ctx = TestContext::start(
+        vec![
+            Ok(ModelReply::tool_calls(vec![tool_call(
+                "call-ask-timeout",
+                "ask",
+                r#"{"question":"Which colour?","kind":"question"}"#,
+            )])),
+            Ok(ModelReply::text("the answer was rejected")),
+        ],
+        |config| {
+            config.ask_timeout = Some(Duration::from_millis(400));
+            config.ask_on_timeout = agent_restate::TimeoutAnswer::Reject;
+        },
+    )
+    .await;
+
+    submit(
+        &ctx,
+        "me",
+        SubmitInput::Message {
+            text: "ask me something".to_owned(),
+            steer: false,
+        },
+    )
+    .await;
+
+    let entries = wait_for_entries(&ctx, "me", |entries| {
+        entries.iter().any(|entry| {
+            matches!(
+                entry.kind(),
+                EntryKind::AssistantMessage { text, .. } if text == "the answer was rejected"
+            )
+        })
+    })
+    .await;
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry.kind(),
+            EntryKind::Answer { answer, .. } if answer == &AnswerValue::Rejected
+        )),
+        "the timed-out attention records the configured Rejected answer"
+    );
+    let ask_result = entries
+        .iter()
+        .find_map(|entry| match entry.kind() {
+            EntryKind::ToolResult {
+                call_id,
+                output,
+                failed,
+                ..
+            } if call_id == &call_id_of("call-ask-timeout") => {
+                Some((output.visible_text().to_owned(), *failed))
+            }
+            _ => None,
+        })
+        .expect("ask tool result");
+    assert!(!ask_result.1);
+    assert!(
+        ask_result.0.contains("timed out"),
+        "the tool result says the attention timed out: {}",
+        ask_result.0
+    );
+    assert_eq!(ctx.model.requests().len(), 2);
+    wait_for_asks(&ctx, |asks| asks.is_empty()).await;
+    wait_for_status(&ctx, "me", |status| status.status == "idle").await;
+}
+
+#[tokio::test]
+async fn an_approval_times_out_with_the_hand_timeout_answer() {
+    let ctx = TestContext::start(
+        vec![
+            Ok(ModelReply::tool_calls(vec![tool_call(
+                "call-approval-timeout",
+                "shell",
+                r#"{"command":"echo should-not-run > never.txt"}"#,
+            )])),
+            Ok(ModelReply::text("approval timed out")),
+        ],
+        |config| {
+            config.permissions =
+                agent_core::RuleSet::new(Vec::new(), Verdict::Ask).expect("ask-all rules");
+            config.ask_timeout = Some(Duration::from_millis(400));
+            config.hand_timeout_answer = agent_restate::TimeoutAnswer::Deny;
+        },
+    )
+    .await;
+
+    submit(
+        &ctx,
+        "me",
+        SubmitInput::Message {
+            text: "write the file".to_owned(),
+            steer: false,
+        },
+    )
+    .await;
+
+    let entries = wait_for_entries(&ctx, "me", |entries| {
+        entries.iter().any(|entry| {
+            matches!(
+                entry.kind(),
+                EntryKind::AssistantMessage { text, .. } if text == "approval timed out"
+            )
+        })
+    })
+    .await;
+    assert!(
+        !ctx.root_dir.path().join("never.txt").exists(),
+        "the timed-out approval must not run the command"
+    );
+    let shell_result = entries
+        .iter()
+        .find_map(|entry| match entry.kind() {
+            EntryKind::ToolResult {
+                call_id,
+                output,
+                failed,
+                ..
+            } if call_id == &call_id_of("call-approval-timeout") => {
+                Some((output.visible_text().to_owned(), *failed))
+            }
+            _ => None,
+        })
+        .expect("approval tool result");
+    assert!(shell_result.1);
+    assert!(
+        shell_result.0.contains("timed out") && shell_result.0.contains("denied"),
+        "the tool result records the timeout and the deny answer: {}",
+        shell_result.0
+    );
+    wait_for_asks(&ctx, |asks| asks.is_empty()).await;
+    wait_for_status(&ctx, "me", |status| status.status == "idle").await;
+}

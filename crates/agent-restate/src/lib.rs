@@ -95,7 +95,7 @@ use std::sync::Arc;
 use restate_sdk::prelude::Endpoint;
 
 pub use asks::{Asks, AsksClient, AsksIngressClient};
-pub use config::{ModelConfig, RuntimeConfig, describe_shell};
+pub use config::{ModelConfig, RuntimeConfig, TimeoutAnswer, describe_shell};
 pub use conversation::{Conversation, ConversationClient, ConversationIngressClient};
 pub use deps::{Deps, FixedModelProvider, GenaiModelProvider, ModelProvider};
 pub use hand_worker::{HandWorker, HandWorkerClient, HandWorkerIngressClient};

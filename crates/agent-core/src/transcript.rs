@@ -1103,19 +1103,10 @@ pub fn build_model_context_with_policy(
     selected.retain(|entry| seen_ids.insert(entry.meta.id.clone()));
     let mut contexts = Vec::new();
     for entry in selected {
+        // External outputs are already stored outside the Transcript; they stay visible through
+        // their preview even when the policy's threshold has since changed. Only Inline outputs
+        // larger than the threshold are converted for display.
         let kind = match &entry.kind {
-            EntryKind::ToolResult {
-                call_id,
-                tool_name,
-                output: ToolOutput::External { original_bytes, .. },
-                ..
-            } if *original_bytes <= policy.large_output_threshold => {
-                return Err(TranscriptError::InvalidExternalOutput {
-                    entry: entry.meta.id.clone(),
-                    actual: *original_bytes,
-                    limit: policy.large_output_threshold,
-                });
-            }
             EntryKind::ToolResult {
                 call_id,
                 tool_name,

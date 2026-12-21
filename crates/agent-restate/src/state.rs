@@ -78,6 +78,9 @@ pub struct PendingAttention {
     /// Final arguments JSON of an approval-gated Hand call; empty for `ask`.
     #[serde(default)]
     pub arguments: String,
+    /// Name of the scheduled timeout timer, when the Attention can time out.
+    #[serde(default)]
+    pub timer_name: Option<String>,
 }
 
 /// A `wait` call waiting for Child reports and possibly a timeout timer.
@@ -589,6 +592,7 @@ mod tests {
             kind: AttentionKind::Question,
             approval: false,
             arguments: String::new(),
+            timer_name: None,
         });
         let reply = status_reply(&state, "me");
         assert_eq!(reply.status, "waiting_human");
@@ -850,5 +854,30 @@ mod tests {
         let context =
             build_model_context_with_policy(&transcript, &id("e1"), policy).expect("context");
         assert_eq!(context.entries().len(), 1);
+    }
+
+    #[test]
+    fn a_raised_threshold_keeps_existing_external_outputs_visible() {
+        // An entry externalized under the old threshold stays visible as its preview after the
+        // configured threshold is raised (the old External entry would otherwise be "invalid").
+        let old_policy = agent_core::ToolOutputPolicy::new(100, 1024);
+        let text = "y".repeat(200);
+        let reference = OutputRef::new("sha256:raised").expect("reference");
+        let (output, _) = ToolOutput::from_text(text, reference, old_policy);
+        assert!(output.is_external());
+        let entry = Entry::new(
+            EntryMeta::new(id("e1"), None, run("r0"), 0),
+            EntryKind::tool_result(call("c1"), "shell", output.clone(), false),
+        );
+        let window = vec![entry];
+        let transcript = materialize_window(&window, Some(&run("r0"))).expect("transcript");
+        let raised = agent_core::ToolOutputPolicy::new(4096, 1024);
+        let context =
+            build_model_context_with_policy(&transcript, &id("e1"), raised).expect("context");
+        assert_eq!(context.entries().len(), 1);
+        assert_eq!(
+            context.entries()[0].kind(),
+            &EntryKind::tool_result(call("c1"), "shell", output, false)
+        );
     }
 }

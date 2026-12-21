@@ -9,7 +9,7 @@ An always-on AI agent runtime written in Rust, built on [Restate](https://restat
 
 Early and under active development — **not ready for use**. The design is written down in [GLOSSARY.md](GLOSSARY.md) and the ADRs under [docs/adr/](docs/adr/). Every crate has an implementation: the data model and compaction planning (`agent-core`), execution environments (`agent-hand`), the model seam and its `genai` adapter (`agent-model`), the plugin seam (`agent-plugin`), the built-in tools including image reading (`agent-tools`), the transcript archive (`agent-archive`), the Conversation object and never-waiting Step machine (`agent-restate`), and the configuration loader plus `agent` CLI (`agent-app`).
 
-Two paths have not been exercised yet: the Restate integration tests need Docker and run in CI on Ubuntu only, and the live `genai` network path has never been called against a real provider.
+Two paths have not been exercised against production infrastructure yet: the Restate integration tests have run against the embedded Restate server on Windows and run against a Docker testcontainer in CI on Ubuntu only, and the live `genai` network path has only been exercised against a local OpenAI-compatible mock, never against a real provider.
 
 No license has been chosen yet. Until one is, you may read this repository, but **no permission to reuse, modify or distribute the code is granted**.
 
@@ -40,7 +40,7 @@ A virtual-manifest Cargo workspace; every crate lives under `crates/`.
 |---|---|---|
 | `agent-core` | Pure logic: the Conversation model, transcript, Checkpoint/Compaction — no I/O | implemented |
 | `agent-hand` | Execution environments (Hands): shell, files; a local adapter and a scripted test double | implemented |
-| `agent-model` | The model seam and provider adapters (`genai`) | implemented; the live network path is untested |
+| `agent-model` | The model seam and provider adapters (`genai`) | implemented; the live network path is exercised against a local mock only |
 | `agent-plugin` | Plugin registry and traits | implemented |
 | `agent-tools` | Built-in tools: `shell`, `read`, `write`, `edit`, and the Brain tools | implemented |
 | `agent-archive` | Transcript archive: one append-only JSONL log per Conversation plus content-addressed blobs | implemented |

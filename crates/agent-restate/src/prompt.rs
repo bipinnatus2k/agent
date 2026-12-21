@@ -13,8 +13,9 @@ use crate::config::{RuntimeConfig, describe_shell};
 /// Builds the system prompt for a Conversation.
 ///
 /// Plugin sections are placed in [`PromptSlot`] order: `Preamble` first, then `Instructions`,
-/// then the runtime's environment facts, then any plugin `Environment` sections. Empty sections
-/// are skipped and blocks are separated by a blank line.
+/// then the runtime's environment facts, then any plugin `Environment` sections. The runtime's
+/// own `instructions` text, when present and not blank, leads the `Instructions` slot before the
+/// plugin sections. Empty sections are skipped and blocks are separated by a blank line.
 pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSection]) -> String {
     let mut blocks: Vec<String> = Vec::new();
     for slot in [
@@ -22,12 +23,22 @@ pub fn system_prompt(config: &RuntimeConfig, root: &Path, sections: &[PromptSect
         PromptSlot::Instructions,
         PromptSlot::Environment,
     ] {
-        let texts = sections
-            .iter()
-            .filter(|section| section.slot == slot)
-            .map(|section| section.text.trim())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>();
+        let mut texts = Vec::new();
+        if slot == PromptSlot::Instructions
+            && let Some(instructions) = config.instructions.as_deref()
+        {
+            let text = instructions.trim();
+            if !text.is_empty() {
+                texts.push(text);
+            }
+        }
+        texts.extend(
+            sections
+                .iter()
+                .filter(|section| section.slot == slot)
+                .map(|section| section.text.trim())
+                .filter(|text| !text.is_empty()),
+        );
         if slot == PromptSlot::Environment {
             blocks.push(environment_block(config, root));
         }
@@ -132,5 +143,40 @@ mod tests {
         assert!(preamble < instructions);
         assert!(instructions < environment_facts);
         assert!(environment_facts < environment_plugin);
+    }
+
+    #[test]
+    fn runtime_instructions_lead_the_instructions_slot_before_plugin_sections() {
+        let mut config = RuntimeConfig::new("archive", "root").expect("config");
+        config.instructions = Some("  AGENT-INSTRUCTIONS  ".to_owned());
+        let sections = vec![
+            PromptSection::new(PromptSlot::Instructions, "PLUGIN-INS"),
+            PromptSection::new(PromptSlot::Preamble, "PLUGIN-PRE"),
+        ];
+        let prompt = system_prompt(&config, Path::new("."), &sections);
+        let preamble = prompt.find("PLUGIN-PRE").expect("preamble present");
+        let own = prompt
+            .find("AGENT-INSTRUCTIONS")
+            .expect("instructions present");
+        let plugin = prompt
+            .find("PLUGIN-INS")
+            .expect("plugin instructions present");
+        let environment = prompt.find("Environment:").expect("environment present");
+        assert!(preamble < own);
+        assert!(own < plugin);
+        assert!(plugin < environment);
+        assert!(
+            !prompt.contains("  AGENT-INSTRUCTIONS  "),
+            "the instructions text is trimmed: {prompt}"
+        );
+    }
+
+    #[test]
+    fn blank_runtime_instructions_are_skipped() {
+        let mut config = RuntimeConfig::new("archive", "root").expect("config");
+        let without = system_prompt(&config, Path::new("."), &[]);
+        config.instructions = Some("   \n\t ".to_owned());
+        let with_blank = system_prompt(&config, Path::new("."), &[]);
+        assert_eq!(without, with_blank);
     }
 }

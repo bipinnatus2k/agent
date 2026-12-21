@@ -57,7 +57,7 @@ use agent_archive::{Archive, ArchiveError};
 use agent_core::{
     AnswerValue, AttentionId, AttentionKind, ConversationId, Entry, EntryId, EntryKind, EntryMeta,
     ImageRef, KeepSpec, Run, RunId, RunStatus, ToolCall, ToolCallId, ToolOutput, ToolOutputPolicy,
-    Verdict, build_model_context, plan_compaction,
+    Verdict, build_model_context_with_policy, plan_compaction_with_policy,
 };
 use agent_model::{
     Model, ModelError, ModelReply, ModelRequest, ProgressSink, StopReason,
@@ -69,7 +69,7 @@ use restate_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::asks::AsksClient;
-use crate::config::path_to_string;
+use crate::config::{TimeoutAnswer, path_to_string};
 use crate::deps::Deps;
 use crate::hand_worker::HandWorkerClient;
 use crate::hooks::{apply_after_tool_hooks, notify_before_request, notify_run_end};
@@ -366,8 +366,11 @@ fn append_simple(
 }
 
 /// Stores a tool output inline or externalizes it to the archive when it exceeds the policy.
-fn store_tool_output(archive: &Archive, text: String) -> Result<ToolOutput, HandlerError> {
-    let policy = ToolOutputPolicy::default();
+fn store_tool_output(
+    archive: &Archive,
+    text: String,
+    policy: ToolOutputPolicy,
+) -> Result<ToolOutput, HandlerError> {
     if text.len() <= policy.large_output_threshold() {
         return Ok(ToolOutput::Inline { text });
     }
@@ -394,7 +397,8 @@ fn append_tool_result(
 ) -> Result<Entry, HandlerError> {
     let hooks = deps.resolve_plugins().hooks();
     let output = apply_after_tool_hooks(&hooks, &call_id, tool_name, output, failed, &images);
-    let tool_output = store_tool_output(deps.archive(), output)?;
+    let tool_output =
+        store_tool_output(deps.archive(), output, deps.config().tool_output_policy())?;
     let run_id = active_run_id(state)?;
     let meta = crate::state::next_meta(state, &run_id).map_err(map_id_error)?;
     let entry =
@@ -512,10 +516,13 @@ async fn dispatch_hand_call(
     }
 }
 
-/// Raises an Attention: appends the Attention Entry, records it as pending and registers it in
-/// the global `Asks` object.
+/// Raises an Attention: appends the Attention Entry, records it as pending, registers it in the
+/// global `Asks` object, and schedules its timeout timer when the runtime has one configured.
+///
+/// If the timeout timer cannot be scheduled, a failed ToolResult is appended for the call and no
+/// Attention is raised.
 #[allow(clippy::too_many_arguments)]
-fn raise_attention(
+async fn raise_attention(
     ctx: &ObjectContext<'_>,
     deps: &Deps,
     conversation: &ConversationId,
@@ -529,6 +536,28 @@ fn raise_attention(
 ) -> Result<(), HandlerError> {
     let attention_id =
         AttentionId::new(format!("attn-{}", state.next_sequence)).map_err(map_id_error)?;
+    let timeout = deps.config().ask_timeout;
+    let timer_name = timeout.map(|_| format!("attention-timer-{attention_id}"));
+    if let (Some(delay), Some(name)) = (timeout, timer_name.clone()) {
+        let scheduled = ctx
+            .object_client::<ConversationClient>(ctx.key())
+            .submit(Json(SubmitInput::Timer { name }))
+            .send_after(delay)
+            .await;
+        if let Err(error) = scheduled {
+            append_tool_result(
+                deps,
+                conversation,
+                state,
+                call_id,
+                tool_name,
+                format!("could not schedule attention timeout: {error}"),
+                true,
+                Vec::new(),
+            )?;
+            return Ok(());
+        }
+    }
     append_simple(
         deps,
         conversation,
@@ -547,6 +576,7 @@ fn raise_attention(
         kind,
         approval,
         arguments,
+        timer_name,
     });
     ctx.object_client::<AsksClient>(ASKS_KEY)
         .raise(Json(AskRecord {
@@ -771,9 +801,43 @@ async fn handle_answer(
     if pending.attention_id != attention_id {
         return Ok(SubmitAck::rejected());
     }
+    match finish_attention(ctx, deps, conversation, state, pending, value, false).await? {
+        Some(run_id) => Ok(SubmitAck {
+            accepted: true,
+            started: false,
+            run_id: Some(run_id.as_str().to_owned()),
+        }),
+        None => Ok(SubmitAck::rejected()),
+    }
+}
+
+/// Returns the Answer value recorded when an Attention times out with `answer`.
+fn timeout_answer_value(answer: TimeoutAnswer) -> AnswerValue {
+    match answer {
+        TimeoutAnswer::Reject => AnswerValue::Rejected,
+        TimeoutAnswer::Deny => AnswerValue::Text("denied".to_owned()),
+    }
+}
+
+/// Resolves a pending Attention with `value`: records the Answer, removes the Attention from
+/// `Asks`, and continues the waiting tool call. Returns the active Run id, or `None` when there
+/// is no active Run (nothing is changed then).
+///
+/// `timed_out` marks an Answer synthesized by the runtime's timeout instead of a human answer;
+/// the ToolResult then says the Attention timed out instead of attributing the answer to a human.
+async fn finish_attention(
+    ctx: &ObjectContext<'_>,
+    deps: &Deps,
+    conversation: &ConversationId,
+    state: &mut ConversationState,
+    pending: PendingAttention,
+    value: AnswerValue,
+    timed_out: bool,
+) -> Result<Option<RunId>, HandlerError> {
     let Some(run_id) = state.current_run.as_ref().map(|run| run.id.clone()) else {
-        return Ok(SubmitAck::rejected());
+        return Ok(None);
     };
+    let attention_id = pending.attention_id.clone();
     state.pending_attention = None;
     append_simple(
         deps,
@@ -813,38 +877,53 @@ async fn handle_answer(
                 }
             }
             AnswerValue::Rejected => {
+                let text = if timed_out {
+                    "approval timed out; rejected".to_owned()
+                } else {
+                    "rejected by a human".to_owned()
+                };
                 append_tool_result(
                     deps,
                     conversation,
                     state,
                     pending.call_id.clone(),
                     &pending.tool_name,
-                    "rejected by a human".to_owned(),
+                    text,
                     true,
                     Vec::new(),
                 )?;
             }
             AnswerValue::Text(text) => {
+                let text = if timed_out {
+                    format!("approval timed out; {text}")
+                } else {
+                    format!("rejected by a human: {text}")
+                };
                 append_tool_result(
                     deps,
                     conversation,
                     state,
                     pending.call_id.clone(),
                     &pending.tool_name,
-                    format!("rejected by a human: {text}"),
+                    text,
                     true,
                     Vec::new(),
                 )?;
             }
         }
     } else {
+        let text = if timed_out {
+            format!("timed out waiting for an answer: {}", answer_text(&value))
+        } else {
+            answer_text(&value)
+        };
         append_tool_result(
             deps,
             conversation,
             state,
             pending.call_id.clone(),
             &pending.tool_name,
-            answer_text(&value),
+            text,
             false,
             Vec::new(),
         )?;
@@ -852,14 +931,11 @@ async fn handle_answer(
     if can_advance(state) {
         send_step(ctx);
     }
-    Ok(SubmitAck {
-        accepted: true,
-        started: false,
-        run_id: Some(run_id.as_str().to_owned()),
-    })
+    Ok(Some(run_id))
 }
 
-/// Handles a `Timer` Input: resolves the pending Wait whose timer matched.
+/// Handles a `Timer` Input: resolves a timed-out Attention or the pending Wait whose timer
+/// matched.
 async fn handle_timer(
     ctx: &ObjectContext<'_>,
     deps: &Deps,
@@ -867,6 +943,27 @@ async fn handle_timer(
     state: &mut ConversationState,
     name: &str,
 ) -> Result<SubmitAck, HandlerError> {
+    if let Some(pending) = state.pending_attention.clone()
+        && pending.timer_name.as_deref() == Some(name)
+    {
+        let config = deps.config();
+        let choice = if pending.approval {
+            config.hand_timeout_answer
+        } else {
+            config.ask_on_timeout
+        };
+        let value = timeout_answer_value(choice);
+        if let Some(run_id) =
+            finish_attention(ctx, deps, conversation, state, pending, value, true).await?
+        {
+            return Ok(SubmitAck {
+                accepted: true,
+                started: false,
+                run_id: Some(run_id.as_str().to_owned()),
+            });
+        }
+        return Ok(SubmitAck::rejected());
+    }
     let Some(wait) = state.pending_wait.clone() else {
         return Ok(SubmitAck::rejected());
     };
@@ -1111,19 +1208,20 @@ async fn perform_step(
             "empty context",
         );
     };
-    let context = match build_model_context(&transcript, &leaf) {
-        Ok(context) => context,
-        Err(error) => {
-            return fail_run_with_note(
-                ctx,
-                deps,
-                conversation,
-                state,
-                format!("failed to build context: {error}"),
-                "context error",
-            );
-        }
-    };
+    let context =
+        match build_model_context_with_policy(&transcript, &leaf, config.tool_output_policy()) {
+            Ok(context) => context,
+            Err(error) => {
+                return fail_run_with_note(
+                    ctx,
+                    deps,
+                    conversation,
+                    state,
+                    format!("failed to build context: {error}"),
+                    "context error",
+                );
+            }
+        };
     notify_before_request(&hooks, context.entries());
     let resolver = ArchiveImageResolver::new(deps.archive());
     let request = match build_request_with_images(
@@ -1343,7 +1441,8 @@ async fn perform_step(
                             AttentionKind::Approval,
                             true,
                             decision.arguments,
-                        )?;
+                        )
+                        .await?;
                     }
                 }
             }
@@ -1689,7 +1788,8 @@ async fn perform_brain_effect(
                 attention_kind,
                 false,
                 String::new(),
-            )?;
+            )
+            .await?;
             Ok(EffectFlow::Continue)
         }
         BrainEffect::Compact { keep, handoff } => {
@@ -1709,6 +1809,7 @@ async fn perform_brain_effect(
 }
 
 /// Plans Compaction over the current window with a synthetic compact ToolResult appended.
+#[allow(clippy::too_many_arguments)]
 fn plan_compact_window(
     window: &[Entry],
     run_id: &RunId,
@@ -1717,6 +1818,7 @@ fn plan_compact_window(
     tool_name: &str,
     result_text: String,
     keep: &str,
+    policy: ToolOutputPolicy,
 ) -> Result<agent_core::CompactionPlan, ()> {
     let parent = window.last().map(|entry| entry.meta().id().clone());
     let meta = EntryMeta::new(synthetic_id.clone(), parent, run_id.clone(), 0);
@@ -1734,7 +1836,7 @@ fn plan_compact_window(
     let transcript =
         materialize_window(&window_with_result, Some(run_id)).map_err(|_: WindowError| ())?;
     let keep = KeepSpec::new(std::iter::empty::<EntryId>(), keep.to_owned());
-    plan_compaction(&transcript, synthetic_id, &keep).map_err(|_| ())
+    plan_compaction_with_policy(&transcript, synthetic_id, &keep, policy).map_err(|_| ())
 }
 
 /// Records a failed Compaction, fails the Run and ends the Step.
@@ -1797,6 +1899,8 @@ async fn perform_compact(
     let run_id = active_run_id(state)?;
     let next_sequence = state.next_sequence;
     let synthetic_id = EntryId::new(format!("e{next_sequence}")).map_err(map_id_error)?;
+    let config = deps.config();
+    let policy = config.tool_output_policy();
 
     let first_plan = match plan_compact_window(
         &state.window,
@@ -1806,6 +1910,7 @@ async fn perform_compact(
         call.name(),
         "compaction done".to_owned(),
         keep,
+        policy,
     ) {
         Ok(plan) => plan,
         Err(()) => {
@@ -1838,6 +1943,7 @@ async fn perform_compact(
         call.name(),
         final_text.clone(),
         keep,
+        policy,
     ) {
         Ok(plan) => plan,
         Err(()) => {
@@ -1855,7 +1961,6 @@ async fn perform_compact(
         }
     };
 
-    let config = deps.config();
     let model = match deps.models().model(&config.default_model) {
         Ok(model) => model,
         Err(message) => {

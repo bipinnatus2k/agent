@@ -5,8 +5,12 @@
 //! [`RuntimeConfig::for_tests`] and adjust only what it needs.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use agent_core::{RuleError, RuleSet, Verdict};
+use agent_core::{
+    DEFAULT_LARGE_OUTPUT_THRESHOLD, DEFAULT_OUTPUT_PREVIEW_BYTES, RuleError, RuleSet,
+    ToolOutputPolicy, Verdict,
+};
 use agent_hand::ShellChoice;
 use agent_model::Limits;
 
@@ -49,6 +53,15 @@ impl ModelConfig {
     }
 }
 
+/// The Answer the runtime records for an Attention whose wait times out before a human answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeoutAnswer {
+    /// Record the Answer as [`agent_core::AnswerValue::Rejected`].
+    Reject,
+    /// Record the Answer as the text `"denied"`.
+    Deny,
+}
+
 /// Everything the runtime needs to run Conversations.
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
@@ -73,6 +86,19 @@ pub struct RuntimeConfig {
     pub plugins: Vec<String>,
     /// Sampling limits passed to model requests.
     pub model_limits: Limits,
+    /// Tool outputs larger than this many bytes are stored in the archive and replaced by a
+    /// preview in the Transcript. Defaults to [`DEFAULT_LARGE_OUTPUT_THRESHOLD`].
+    pub large_output_bytes: usize,
+    /// The agent's own standing instructions, included in the system prompt's Instructions slot
+    /// before plugin instructions. Empty or whitespace-only text is skipped.
+    pub instructions: Option<String>,
+    /// How long an Attention waits for a human Answer before the runtime answers it itself, or
+    /// `None` to wait forever.
+    pub ask_timeout: Option<Duration>,
+    /// The Answer used when an Attention raised by the `ask` tool times out.
+    pub ask_on_timeout: TimeoutAnswer,
+    /// The Answer used when an Attention for a Hand tool approval times out.
+    pub hand_timeout_answer: TimeoutAnswer,
     /// Maximum number of Children one Conversation may spawn.
     pub max_children: usize,
     /// Maximum number of Steps one Run may take.
@@ -109,6 +135,11 @@ impl RuntimeConfig {
             shell: ShellChoice::Auto,
             plugins: vec!["builtin".to_owned()],
             model_limits: Limits::default(),
+            large_output_bytes: DEFAULT_LARGE_OUTPUT_THRESHOLD,
+            instructions: None,
+            ask_timeout: None,
+            ask_on_timeout: TimeoutAnswer::Reject,
+            hand_timeout_answer: TimeoutAnswer::Reject,
             max_children: 8,
             max_steps: 200,
             max_hand_seconds: 600,
@@ -193,6 +224,12 @@ impl RuntimeConfig {
     pub fn root_path(&self, override_root: Option<&str>) -> PathBuf {
         override_root.map_or_else(|| self.default_root.clone(), PathBuf::from)
     }
+
+    /// The policy for storing and showing tool outputs: the configured large-output threshold
+    /// with the default preview size.
+    pub fn tool_output_policy(&self) -> ToolOutputPolicy {
+        ToolOutputPolicy::new(self.large_output_bytes, DEFAULT_OUTPUT_PREVIEW_BYTES)
+    }
 }
 
 /// Returns a short factual description of the configured shell for the system prompt.
@@ -226,6 +263,20 @@ mod tests {
         assert_eq!(config.permissions.default_verdict(), Verdict::Ask);
         assert_eq!(config.default_root, PathBuf::from("root-dir"));
         assert_eq!(config.archive_dir, PathBuf::from("archive-dir"));
+        assert_eq!(config.large_output_bytes, DEFAULT_LARGE_OUTPUT_THRESHOLD);
+        assert_eq!(config.instructions, None);
+        assert_eq!(config.ask_timeout, None);
+        assert_eq!(config.ask_on_timeout, TimeoutAnswer::Reject);
+        assert_eq!(config.hand_timeout_answer, TimeoutAnswer::Reject);
+    }
+
+    #[test]
+    fn tool_output_policy_uses_the_configured_threshold_and_default_preview() {
+        let mut config = RuntimeConfig::new("archive-dir", "root-dir").expect("config");
+        config.large_output_bytes = 4096;
+        let policy = config.tool_output_policy();
+        assert_eq!(policy.large_output_threshold(), 4096);
+        assert_eq!(policy.preview_bytes(), DEFAULT_OUTPUT_PREVIEW_BYTES);
     }
 
     #[test]
